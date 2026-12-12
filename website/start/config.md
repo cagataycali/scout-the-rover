@@ -1,6 +1,6 @@
 ---
 title: Configuration (.env)
-description: "A walkthrough of .env.example — what each block does and which service reads it. No values, only names."
+description: "A walkthrough of .env.example — what each block does and which service reads it. Names only, never values."
 ---
 
 # Configuration — the `.env` walkthrough
@@ -22,21 +22,36 @@ description: "A walkthrough of .env.example — what each block does and which s
 
 | variable | what |
 |---|---|
-| `STRANDS_MODEL_ID` | the Bedrock model id every text persona uses (the cockpit's ⚙️ drawer can swap it live). |
-| `STRANDS_MAX_TOKENS` | max output tokens per turn. |
+| `SCOUT_MODEL_PROVIDER` | `bedrock` (default) or `openai` — the text model every text persona uses. |
+| `STRANDS_MODEL_ID` | the Bedrock model id (empty = Strands' default); the cockpit's ⚙️ drawer can swap it live. |
 | `AWS_BEARER_TOKEN_BEDROCK` *(optional)* | otherwise the standard AWS credential chain (`AWS_REGION` etc.). |
-| `OPENAI_API_KEY` | the OpenAI Realtime voice provider (and any OpenAI text model). |
+| `OPENAI_API_KEY` | OpenAI — text (with `SCOUT_MODEL_PROVIDER=openai`), Realtime voice and `rover_watch`. |
+| `OPENAI_MODEL_ID`, `OPENAI_API`, `OPENAI_REASONING_EFFORT` | the OpenAI text model (default `gpt-6.2-sol`), the endpoint (`responses` or `chat`), reasoning effort. |
+| `STRANDS_MAX_TOKENS` | max output tokens per turn (Bedrock). |
 | `GOOGLE_API_KEY` / `GEMINI_API_KEY` | Gemini Live voice. |
+
+Which model does what, and why the Responses API: [Models & providers](../guide/models.md).
 
 ## Voice
 
 | variable | what |
 |---|---|
 | `VOICE_PROVIDER` | `openai` · `nova_sonic` · `gemini` |
-| `VOICE_MODEL` | e.g. `gpt-realtime-2` |
+| `VOICE_MODEL` | e.g. `gpt-realtime-2.1` (empty = the provider's default) |
 | `VOICE_TRANSCRIPTION_MODEL` | OpenAI user-speech transcriber, default `gpt-4o-transcribe`; `off` disables transcripts |
 | `VOICE_NAME` | provider voice — `marin`, `shimmer`, `matthew`, `Kore`… |
 | `TTS_PROVIDER`, `TTS_API_KEY`, `TTS_VOICE` | the SDK-side text-to-speech behind `/speak` (`edge` is free). |
+
+## Watching
+
+`ASTRA_MODEL` (default `gpt-6.3-astra`), `WATCH_MAX_PER_HOUR` (a budget, default 60), `WATCH_TIMEOUT_S`, `WATCH_MAX_SIDE`.
+The media hub's memory: `MEDIA_HUB_WATCH_SECONDS` (30), `MEDIA_HUB_WATCH_FRONT_FPS` (4), `MEDIA_HUB_WATCH_REAR_FPS` (2).
+→ [Vision & watch](../perception.md#watch-what-just-happened)
+
+## Phone (SMS)
+
+`HOLOGRAM_API_KEY`, `HOLOGRAM_PHONE_NUMBER`, `HOLOGRAM_ALLOWED_NUMBERS` (who gets the full agent), `HOLOGRAM_PUBLIC_MODE`
+(`chat` or `ignore` for everyone else), `HOLOGRAM_WEBHOOK_SECRET`, `HOLOGRAM_POLL_SECONDS`. → [Phone](../phone.md)
 
 ## Telegram
 

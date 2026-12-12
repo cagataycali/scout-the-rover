@@ -1,6 +1,6 @@
 ---
 title: Contributing
-description: "Tests, the docs pipeline, docstring conventions, and what never goes in a commit."
+description: "Ground rules, tests, the docs pipeline, docstring conventions — and what never goes in a commit to a public repo."
 ---
 
 # Contributing
@@ -9,8 +9,11 @@ description: "Tests, the docs pipeline, docstring conventions, and what never go
 
 - **No secrets, ever.** `.env`, `.tiny-mcp.env`, `earth-rovers-sdk/`, `*.creds.json`, `.scout_auth.json`, `.supervisor/`, `notes.md`
   are gitignored — keep them that way. Before pushing: `git diff origin/main | grep -nEi 'sk-|token=|Bearer [A-Za-z0-9]|psk|PASSWORD|SECRET|BEGIN .*PRIVATE'`.
-- **Safety code stays boring.** Anything that touches `/control` goes through `tools/_rover_common.sdk_post` (clamp, auto-stop,
-  thinker gate). Don't add a second path to the wheels.
+- **Nothing private, either.** The repo and this site are public. Keep out phone numbers, account and device ids, room scans
+  (they are floor plans), camera frames from someone's home and hostnames you don't want found. Use placeholders such as
+  `scout.example.com` and `+1…` in docs and tests.
+- **Safety code stays boring.** Anything that touches `/control` goes through `tools/_rover_common.sdk_post` (the owner's STOP
+  hold, the thinker gate) and the motion tools' clamp and auto-stop. Don't add a second path to the wheels.
 - **Docstrings are documentation.** The [tools reference](../reference/tools/index.md) is generated from the `@tool` docstrings the
   model itself reads — Google style (`Args:`, `Returns:`, `Examples:`). Fix the docstring, not the page.
 
@@ -21,6 +24,8 @@ make test                                   # pytest tests/
 pytest tests/test_personas.py -q            # supervisor client + flags
 pytest tests/test_episode_index.py -q       # recorder sealing + repair
 pytest tests/test_tiny_mcp.py -q            # fleet bridge guards
+pytest tests/test_rover_watch.py -q         # watch: hub memory, last_move windows, recordings
+pytest tests/test_voice_bidi.py -q          # voice: bidi shapes, barge-in gate, mic sharing and reclaim
 pytest tests/test_docs.py -q                # docs drift: every env var / tool / route documented, no secrets in website/
 ```
 

@@ -1,12 +1,17 @@
 ---
 title: What you need
-description: "The rover, the brain, the accounts and the laptop — a shopping list before the first drive."
+description: "The rover, the brain, the accounts and a phone — the shopping list before the first drive, and what each part is for."
 ---
 
 # What you need
 
 scout is two machines and a handful of accounts. Everything below is what the code in this repo actually expects
 (`.env.example`, `docker-compose.slim.yml`, `Makefile`).
+
+!!! abstract "In short"
+    - **Required:** an Earth Rover Mini+ with a FrodoBots account, a docker host on the same network, and one model provider
+      (AWS Bedrock or OpenAI).
+    - **Optional:** a Telegram bot, a Cloudflare tunnel for a public hostname, a Hologram SIM for SMS, a game controller.
 
 ## The body — FrodoBots Earth Rover Mini+
 
@@ -17,16 +22,19 @@ scout is two machines and a handful of accounts. Everything below is what the co
 </figure>
 
 A four-wheel skid-steer rover with a **front + rear camera**, mic, speaker, headlamp, GPS, IMU + magnetometer, per-wheel RPM
-and a 4G/Wi-Fi link to FrodoBots' cloud. You never talk to the rover directly: the
+and a 4G or Wi-Fi link to FrodoBots' cloud (Wi-Fi is faster when you have it — see the
+[latency note](../notes/2026-12-11-wifi-latency-and-watch.md)). You never talk to the rover directly: the
 [Earth Rovers SDK](https://github.com/cagataycali/earth-rovers-sdk) (our fork) runs a headless Chromium that joins the rover's
 **Agora** WebRTC channel and exposes it as plain HTTP — `/control`, `/data`, `/v2/front`, `/v2/rear`, `/speak`, `/rover-mic`, `/rover-speaker`.
 
 !!! info "Accounts you need"
     - A **FrodoBots** account with the rover registered — gives you `SDK_API_TOKEN` and the rover's `BOT_SLUG`.
-    - A **model provider**: AWS Bedrock by default (`STRANDS_MODEL_ID`, boto3 credential chain or `AWS_BEARER_TOKEN_BEDROCK`);
-      OpenAI for the Realtime voice (`OPENAI_API_KEY`); optionally Google for Gemini Live.
+    - A **model provider** for the agent: AWS Bedrock (the default — AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`) or OpenAI
+      (`OPENAI_API_KEY`, `SCOUT_MODEL_PROVIDER=openai`). Voice and the `rover_watch` tool use OpenAI by default; Nova Sonic and
+      Gemini Live are voice alternatives. → [Models & providers](../guide/models.md)
     - A **Telegram bot** from @BotFather if you want to drive from your pocket.
     - A **Cloudflare** account if you want a public hostname (free tunnel, real TLS).
+    - A **Hologram** SIM in the rover's modem if you want it to have a phone number. → [Phone](../phone.md)
 
 ## The brain — a box that runs docker
 
@@ -55,4 +63,3 @@ from a phone.
 Anything with a modern browser. The cockpit is a PWA — on iOS *Share → Add to Home Screen* gives a full-screen app with
 Face ID passkeys. WebAuthn needs **HTTPS and a hostname** (never a raw IP) — see [Auth](../guide/auth.md).
 
-[Next: install on the brain →](install.md){ .md-button .md-button--primary }

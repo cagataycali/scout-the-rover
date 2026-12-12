@@ -23,7 +23,7 @@ Mini+ is the developer edition you can own). What scout uses, as seen from the S
 | **link** | 4G / Wi-Fi to FrodoBots' cloud; the SDK joins the rover's Agora channel from wherever it runs |
 
 Internals (from the official repo): an RK3588-class Linux SoC handles media, an STM32 (RT-Thread) drives motors and sensors,
-a Quectel EC2x/EG9x-series modem provides cellular. A community project, [sssynk/earth-rover-mini-firmware](https://github.com/sssynk/earth-rover-mini-firmware),
+a Quectel EG25-G modem provides cellular — with a Hologram SIM it also gives the rover a phone number ([Phone](phone.md)). A community project, [sssynk/earth-rover-mini-firmware](https://github.com/sssynk/earth-rover-mini-firmware),
 documents a drop-in firmware with a local HTTP API — interesting for a future no-cloud mode; scout does not use it.
 
 ## The brain — NVIDIA Jetson AGX Thor
@@ -50,7 +50,7 @@ The same repo carries the **schematic** (`Hardware/Schematic/SCH_Earth_Rover_Car
 PCB photos, the modem AT-command manual, and the STM32 + Linux SDKs.
 
 !!! warning "No license = all rights reserved"
-    As of September 2026 that repository has **no LICENSE file**, no license field, and `3DPrint/README.md` says `TODO`. Under
+    As of December 2026 that repository still has **no LICENSE file**, no license field, and `3DPrint/README.md` says `TODO`. Under
     copyright law that means *all rights reserved* by default — so scout **links** to the files and does not redistribute, convert
     or remix them. If FrodoBots adds a permissive license (CC-BY, MIT, CERN-OHL…) the plan is to convert `body.stp` + tops to a
     ≤ 3 MB `.glb` and put the real rover on the home page. Please open an issue if you see that happen.

@@ -1,162 +1,112 @@
-# scout auth: WebAuthn passkeys + HTTPS
-
-The dashboard is sealed behind **WebAuthn passkeys** (passwordless). Only enrolled
-admin devices can drive the rover.
-
-## Why HTTPS is required
-WebAuthn only runs in a **secure context**: `https://…` or `http://localhost`.
-Plain `http://<ip>:<port>` makes the browser refuse the passkey ceremony. So for
-any LAN / field use the dashboard must serve HTTPS.
-
-`DASH_TLS=true` mints a **self-signed cert** on first boot (cached in
-`.scout_tls/`, valid for this host's name + LAN IPs). You accept a one-time
-"not private" browser warning (Advanced → Proceed) — the secure-context
-requirement is then satisfied and passkeys work.
-
-```bash
-make dashboard-tls            # local: https://localhost:8443
-# docker: DASH_TLS=true is the default in docker-compose.yml
-```
-
-## The rpId gotcha: use a HOSTNAME, not a raw IP
-WebAuthn's relying-party id (`rpId`) **must be a registrable domain or
-`localhost`**. A raw IP address (`192.168.1.50`) is **not** a valid rpId — the
-browser will reject enrollment. `https://<ip>:8443` gives you a secure context
-but passkeys still won't enroll.
-
-**Fixes (pick one):**
-1. **mDNS / `.local` name** — reach the rover at `https://scout.local:8443`.
-2. **hosts entry** — add `192.168.1.50  scout.local` to the *client's* `/etc/hosts`,
-   then open `https://scout.local:8443`.
-3. **private domain** — point a DNS name at the rover and set
-   `SCOUT_AUTH_RP_ID=rover.example.com` + `SCOUT_AUTH_ORIGIN=https://rover.example.com`.
-
-The login screen detects a raw-IP / insecure origin and shows a clear warning
-instead of failing cryptically.
-
-## Real certs (optional, nicer UX — no warning)
-Drop a trusted cert (mkcert, private CA, or Let's Encrypt for a public name):
-```bash
-DASH_TLS=true \
-DASH_TLS_CERT=/path/fullchain.pem \
-DASH_TLS_KEY=/path/privkey.pem \
-make dashboard-tls
-```
-
-## Env reference
-| var | default | meaning |
-|---|---|---|
-| `DASH_TLS` | `false` (local) / `true` (docker) | serve HTTPS |
-| `DASH_TLS_DIR` | `./.scout_tls` | where the self-signed cert is cached |
-| `DASH_TLS_HOSTS` | — | extra SAN hostnames (space/comma sep) |
-| `DASH_TLS_CERT` / `DASH_TLS_KEY` | — | use a real cert instead of self-signed |
-| `SCOUT_AUTH_ENABLED` | `true` | master auth switch |
-| `SCOUT_AUTH_RP_ID` | derived from Host | force rpId (set to your domain) |
-| `SCOUT_AUTH_ORIGIN` | derived | force expected origin |
-| `SCOUT_AUTH_STORE` | `./.scout_auth.json` | passkey + JWT-secret store |
-| `SCOUT_AUTH_TOKEN_TTL` | `86400` | session length (s) |
-| `SCOUT_AUTH_BOOTSTRAP_TOKEN` | — | one-time secret to gate first enrollment |
-
-## Multi-admin
-Settings drawer → **🔑 Admin passkeys**: enroll a teammate's device, rename, or
-revoke. The last passkey can't be removed (would lock everyone out).
-
+---
+title: Auth & HTTPS
+description: "The cockpit is sealed with passkeys. Why it needs HTTPS and a hostname, how to enrol yourself and others, and how to make phones trust it with zero warnings."
 ---
 
-# Field setup kit (mDNS + mkcert + QR)
+# Auth & HTTPS
 
-Three pieces make "scan & drive" work in the field:
+Only people with an enrolled **passkey** can drive scout. There are no passwords: Face ID, Touch ID, Windows Hello or a
+security key signs you in, and the browser gets a short-lived session token. A global middleware checks it on every `/api/*`
+route and every WebSocket ([the gate](../dashboard.md#the-gate)).
 
-## 1. mDNS — `scout.local` resolves automatically
-The dashboard advertises itself as **`scout.local`** on the LAN (pure-Python
-zeroconf, auto-started). macOS/iOS/Windows10+/most Linux resolve `.local` with
-zero client config. No more per-device `/etc/hosts` edits.
+Passkeys (WebAuthn) come with two browser rules, and most setup problems are one of them:
 
-```bash
-make mdns        # standalone test
-# auto-runs inside the dashboard; name via SCOUT_MDNS_NAME (default 'scout')
-```
+1. **HTTPS.** The browser only runs the passkey ceremony in a secure context: `https://…` or `http://localhost`.
+2. **A hostname, not an IP.** The passkey is bound to a domain name (the *relying-party id*). `192.168.1.50` is not one, so
+   `https://192.168.1.50:8080` is secure but still cannot enrol a passkey.
 
-> **Docker:** mDNS needs to reach the LAN, so run the dashboard with
-> `network_mode: host` (commented hint in `docker-compose.yml`). In bridge mode
-> the IP-fallback URL on the QR card still works; `scout.local` just won't
-> resolve from other devices.
+## Enrol the first passkey
 
-## 2. mkcert — trusted cert, NO browser warning (optional)
-Self-signed works but shows a one-time warning. For a polished fleet, install
-mkcert's local CA on your team's machines — then scout's cert is *trusted*:
+Open the cockpit by a **name** — `https://scout.local:8080` on the LAN, or your tunnel hostname. With no passkeys stored it
+shows an enrolment screen: *Create passkey* → Face ID / Touch ID → done. From that moment the rover is sealed, and the next
+visitor sees a sign-in screen.
 
-```bash
-make mkcert-install     # installs mkcert + trusts a local CA
-make dashboard-tls      # tls.py auto-detects mkcert → trusted cert, no warning
-```
+!!! danger "Close the door first if the rover is public"
+    Without a bootstrap token, the **first** visitor can enrol freely. If the cockpit is reachable from the internet before
+    you enrol, set `SCOUT_AUTH_BOOTSTRAP_TOKEN` to a one-time secret; enrolment then asks for it.
 
-`tls.py` priority: `DASH_TLS_CERT/KEY` → **mkcert** (if installed) → self-signed.
-Opt out with `DASH_TLS_MKCERT=off`.
+## Add more people
 
-## 3. Printable QR card — scan to enroll
-Generates a QR + printable card pointing at `https://scout.local:PORT`:
+⚙️ → **access** → *Admin passkeys*: enrol another device (yours or a teammate's), rename or remove passkeys. The last one
+cannot be removed, so nobody locks everyone out. For a venue, print the [field card](#the-field-kit) — a QR that takes a phone
+straight to enrolment.
 
-```bash
-make field-card                          # prints ASCII QR + writes PNG/HTML
-BOOTSTRAP=field-secret make field-card   # embeds the one-time setup token
-```
-Outputs to `.scout_tls/`:
-- `field_setup_qr.png` — the QR image
-- `field_setup.html` — a printable card (open → 🖨️ Print, or screenshot)
+## Getting a hostname
 
-Live, always-current card is also served at **`/field-card`** (public — it only
-contains the access URL + whatever bootstrap token you chose to embed).
+Pick one:
 
-### Field flow
-1. Power on scout → dashboard advertises `scout.local`, mints its cert.
-2. Print/show the card (`make field-card` or open `/field-card`).
-3. Teammate joins the same Wi-Fi → scans QR → accepts cert once (or zero
-   warnings if their machine trusts the mkcert CA) → enrols passkey.
-4. Driving. 🛞
-
-### New env
-| var | default | meaning |
+| option | how | good for |
 |---|---|---|
-| `SCOUT_MDNS` | `true` | advertise scout.local on the LAN |
-| `SCOUT_MDNS_NAME` | `scout` | advertised name (→ `<name>.local`) |
-| `DASH_TLS_MKCERT` | `auto` | use mkcert if installed (`off` to disable) |
+| **mDNS** (default) | the dashboard advertises `scout.local` on the LAN (`SCOUT_MDNS_NAME` changes the name) | home and the field — macOS, iOS, Windows 10+ and most Linux resolve it with no setup |
+| **hosts file** | add `<brain's IP>  scout.local` to the *client's* `/etc/hosts` | a laptop on a network that blocks mDNS |
+| **a real domain** | a Cloudflare tunnel ([Install, step 5](../start/install.md#5-optional-a-public-hostname)) or your own DNS | reaching the rover from anywhere |
 
----
+Behind a tunnel or proxy, tell the gate the public name: `SCOUT_AUTH_RP_ID=scout.example.com` and
+`SCOUT_AUTH_ORIGIN=https://scout.example.com`. The sign-in screen warns clearly when it detects a raw IP or plain HTTP.
 
-# Trust scout on iOS / Android (zero warnings)
+!!! note "mDNS from docker"
+    mDNS has to reach the LAN. With the compose bridge network, `scout.local` may not resolve from other devices; the field card
+    falls back to the IP, or run the dashboard with `network_mode: host`.
 
-mkcert is **baked into the Docker image**. When the dashboard runs with mkcert
-(default), it issues a *locally-trusted* cert — but a phone still needs to trust
-the **mkcert root CA** once to drop the warning entirely.
+## HTTPS without warnings
 
-The dashboard serves a self-contained helper:
+With `DASH_TLS=true` (the docker default) the dashboard serves HTTPS on its own. Where the certificate comes from, in order:
 
-- **`/ca`** — downloads the mkcert root CA (`scout-rootCA.crt`).
-- **`/trust`** — a phone-friendly page with a QR to `/ca` + **OS-detected**
-  step-by-step (iOS profile install + Certificate Trust Settings; Android
-  CA-cert install). Linked from the field card and the settings drawer
-  (🔏 *trust on iOS / Android*).
+1. **Your own certificate** — `DASH_TLS_CERT` and `DASH_TLS_KEY` (Let's Encrypt, a private CA…).
+2. **mkcert** (baked into the image, `DASH_TLS_MKCERT=auto`) — a local certificate authority signs a certificate for the
+   brain's names and LAN IPs. Browsers that trust that CA show **no warning**.
+3. **Self-signed** — works everywhere, with a one-time *"not private"* warning to click through.
 
-### iOS
-1. Open `/trust` in **Safari**, tap the CA → allow the profile.
-2. **Settings → Profile Downloaded → Install**.
-3. **Settings → General → About → Certificate Trust Settings** → toggle **ON**.
+To make a phone trust the mkcert CA once:
 
-### Android
-1. Open `/trust`, download `scout-rootCA.crt`.
-2. **Settings → Security → Encryption & credentials → Install a certificate →
-   CA certificate** → pick the file.
+- Open **`/trust`** on the phone. It shows a QR to **`/ca`** (the CA file) and steps for that phone's OS.
+- **iOS:** open `/trust` in Safari → tap the CA → allow the profile → *Settings → Profile Downloaded → Install* →
+  *Settings → General → About → Certificate Trust Settings* → switch it **on**.
+- **Android:** download the CA from `/trust` → *Settings → Security → Encryption & credentials → Install a certificate → CA
+  certificate*.
 
-### CA persistence
-`CAROOT=/app/.scout_auth_vol/mkcert-ca` (the persisted volume) so the CA — and
-therefore every phone's trust — **survives image rebuilds**. Don't delete that
-volume or phones must re-trust.
+The CA lives in the persisted volume (`CAROOT=/app/.scout_auth_vol/mkcert-ca`), so phones stay trusted across image rebuilds —
+deleting that volume means every phone has to trust it again.
+
+Through a Cloudflare tunnel none of this matters for visitors: Cloudflare serves a real certificate at the edge.
+
+## The field kit
+
+For a demo venue, three things make *"scan and drive"* work:
 
 ```bash
-make ca               # show the CA path on the host
-make mkcert-install   # (host/dev) install mkcert + trust the CA locally
+make field-card                          # prints an ASCII QR, writes field_setup_qr.png + a printable field_setup.html
+BOOTSTRAP=field-secret make field-card   # embeds a one-time enrolment token in the card
 ```
 
-> Self-signed mode (no mkcert): `/trust` explains there's no CA to install —
-> just tap **Advanced → Proceed** on the one-time warning.
+`/field-card` serves the same card live. The flow: power on → the dashboard advertises `scout.local` and mints its certificate →
+show the card → a teammate joins the Wi-Fi, scans, trusts the CA (or clicks through once) and enrols → driving.
+
+## Scripts and machines
+
+A script can mint a session inside the dashboard container and send it as a bearer token:
+
+```bash
+TOKEN=$(docker exec scout-slim-dashboard python3 -c "import auth; print(auth.issue_token('cli', 'ops'))")
+curl -sk -H "Authorization: Bearer $TOKEN" https://localhost:8080/api/telemetry
+```
+
+## Settings
+
+| variable | default | |
+|---|---|---|
+| `SCOUT_AUTH_ENABLED` | `true` | the master switch |
+| `SCOUT_AUTH_RP_ID` | from the request's host | the passkey domain — set it behind a proxy |
+| `SCOUT_AUTH_ORIGIN` | from the request | the expected origin — set it behind a proxy |
+| `SCOUT_AUTH_STORE` | `./.scout_auth.json` (docker: in the volume) | passkeys and the session signing secret |
+| `SCOUT_AUTH_TOKEN_TTL` | `86400` | session length, seconds |
+| `SCOUT_AUTH_BOOTSTRAP_TOKEN` | — | a one-time secret required to enrol |
+| `DASH_TLS` | `false` locally, `true` in docker | serve HTTPS |
+| `DASH_TLS_DIR` | `./.scout_tls` | where the generated certificate is kept |
+| `DASH_TLS_HOSTS` | — | extra names for the certificate |
+| `DASH_TLS_CERT`, `DASH_TLS_KEY` | — | bring your own certificate |
+| `DASH_TLS_MKCERT` | `auto` | use mkcert when installed; `off` to skip |
+| `SCOUT_MDNS`, `SCOUT_MDNS_NAME` | `true`, `scout` | advertise `<name>.local` |
+
+**Locked out?** The passkeys live in `auth.json` inside the `scout-auth-slim` volume. Remove it and the next visitor enrols
+again — set `SCOUT_AUTH_BOOTSTRAP_TOKEN` first if the rover is reachable from the internet.

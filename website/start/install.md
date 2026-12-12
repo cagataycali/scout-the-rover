@@ -1,12 +1,14 @@
 ---
 title: Install on the brain (Thor)
-description: "Clone, build scout:slim, wire the Earth Rovers SDK — on a Jetson AGX Thor or any docker host."
+description: "Clone, build the scout:slim image, wire up the Earth Rovers SDK and bring the stack up — on a Jetson AGX Thor or any docker host."
 ---
 
 # Install on the brain
 
 These steps are what produced the reference deployment on the Jetson AGX Thor. Nothing here is Jetson-specific: any
-arm64/amd64 docker host works.
+arm64/amd64 docker host works. Steps 1–3 are the core; 4 and 5 are optional.
+
+At the end you have the cockpit on `https://<host>:8080`, the SDK talking to the rover, and the personas ready to switch on.
 
 ## 1 / Clone
 
@@ -17,7 +19,8 @@ cp .env.example .env            # fill it in — see Configuration
 ```
 
 The Earth Rovers SDK is **not** vendored (it is `.gitignore`d). The compose `sdk` service and the `make sdk` target both use
-our fork, which adds the auto-join, the video watchdog and the fixed Chrome profile directory the containers rely on:
+our fork, which adds the auto-join, the video watchdog, the rover-mic capture that follows reconnects, and the fixed Chrome
+profile directory the containers rely on:
 
 ```bash
 make sdk                        # git clone cagataycali/earth-rovers-sdk into ./earth-rovers-sdk + venv
@@ -99,4 +102,3 @@ sudo cloudflared service install
 Set `SCOUT_PUBLIC_URL=https://scout.example.com` and `SCOUT_AUTH_RP_ID=scout.example.com` so passkeys bind to the public
 name. The tunnel exposes **only** the dashboard; the SDK (:8002) and media hub (:8090) stay on the LAN.
 
-[Next: docker compose in detail →](docker.md){ .md-button .md-button--primary }

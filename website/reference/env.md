@@ -40,7 +40,13 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `GEMINI_API_KEY` | *(unset)* | `voice_agent.py` | Alternative to `GOOGLE_API_KEY` for Gemini Live. |
 | `GOOGLE_API_KEY` | *(unset)* | `voice_agent.py` | Gemini Live key (`VOICE_PROVIDER=gemini`); `GEMINI_API_KEY` is the alternative name. |
 | `HF_TOKEN` | *(unset)* | `docker/warmup.py` | Hugging Face token for model downloads during the GPU image warm-up. |
-| `OPENAI_API_KEY` | *(unset)* | `voice_agent.py` | OpenAI Realtime key for `VOICE_PROVIDER=openai`. |
+| `OPENAI_API` | *(unset)* | `model_provider.py` | OpenAI endpoint `model_provider.py` uses: `responses` (default; tools + images on every current model) or `chat` (Chat Completions). |
+| `OPENAI_API_KEY` | *(unset)* | `dashboard_server.py`, `model_provider.py`, `tools/rover_watch.py`, `voice_agent.py` | OpenAI key: Realtime voice (`VOICE_PROVIDER=openai`), the OpenAI text agents, and `rover_watch` (Astra). |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | `tools/rover_watch.py` | Base URL for `rover_watch`'s Responses calls (`https://api.openai.com/v1`). |
+| `OPENAI_MAX_OUTPUT_TOKENS` | *(unset)* | `model_provider.py` | Optional cap on OpenAI output tokens per model call (`max_output_tokens` / `max_completion_tokens`). |
+| `OPENAI_MODEL_ID` | *(unset)* | `model_provider.py` | OpenAI model for every text persona when `SCOUT_MODEL_PROVIDER=openai` (default `gpt-6.2-sol`); the cockpit ⚙️ model field writes it. |
+| `OPENAI_REASONING_EFFORT` | *(unset)* | `dashboard_server.py`, `model_provider.py` | Optional reasoning effort for OpenAI text models (`none`/`low`/`medium`/`high`); unset = the model's default. |
+| `SCOUT_MODEL_PROVIDER` | *(unset)* | `model_provider.py` | Text-persona model provider in `model_provider.py`: `bedrock` (default) or `openai`. |
 
 ### Voice
 
@@ -61,16 +67,29 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `LISTENER_WHISPER_MODEL` | `base.en` | `listener_loop.py` | faster-whisper model id (`base.en`). |
 | `ROVER_AEC_DELAY_MS` | `150` | `voice_agent.py` | Voice: far-end delay hint for AEC — the rover's speaker→mic round trip (150 ms). |
 | `ROVER_AEC_RATE` | `48000` | `voice_agent.py` | Voice (rover audio): pywebrtc echo-canceller sample rate (48 kHz; the model runs at 24 kHz). |
-| `ROVER_GATE_TAIL_S` | `0.6` | `voice_agent.py` | Voice: how long the mic stays muted after the model stops speaking (half-duplex gate tail, 0.6 s). |
+| `ROVER_GATE_TAIL_S` | `0.6` | `voice_agent.py` | Voice: how long the mic stays gated after Scout's audio has played out (0.6 s). |
 | `SCOUT_BRIEFING_DEBOUNCE_S` | `4.0` | `voice_agent.py` | Voice bridge: coalesce briefings that arrive within this window into one text turn (4 s). |
 | `SCOUT_BRIEFING_GATE_TIMEOUT_S` | `15.0` | `voice_agent.py` | Voice bridge: give up waiting for the in-flight response to end after this many seconds (15 s). |
 | `SCOUT_BRIEFING_MAX_HOLD_S` | `20.0` | `voice_agent.py` | Voice bridge: never hold a briefing longer than this while waiting for a quiet moment (20 s). |
 | `SCOUT_BRIEFING_MUTE_SOURCES` | *(unset)* | `voice_agent.py` | Comma list of personas whose briefings are dropped unless URGENT (compose default `thinker`). |
 | `VOICE_AUDIO` | `laptop` | `voice_agent.py` | `laptop` (local mic/speakers) or `rover` (the rover's mic + speaker over the SDK) — default for `--audio`. |
-| `VOICE_MODEL` | *(unset)* | `voice_agent.py` | Realtime model id override (e.g. `gpt-realtime-2`). |
+| `VOICE_BARGE_DROP_S` | `2.0` | `voice_agent.py` | Voice: after a barge-in, longest time the rest of the interrupted reply is dropped (2.0 s). |
+| `VOICE_BARGE_HOLD_S` | `0.25` | `voice_agent.py` | Voice: how long the mic must stay that loud before it counts as a barge-in (0.25 s). |
+| `VOICE_BARGE_IN` | `1` | `voice_agent.py` | Voice: let the owner talk over Scout (1); 0 = strict half-duplex, the mic is muted while Scout speaks. |
+| `VOICE_BARGE_MIN_RMS` | `300` | `voice_agent.py` | Voice: barge-in loudness floor in PCM16 RMS after echo cancellation (300). |
+| `VOICE_BARGE_PREROLL_S` | `0.4` | `voice_agent.py` | Voice: mic audio held back during echo and sent on a barge-in so the model hears the first words (0.4 s). |
+| `VOICE_BARGE_RATIO` | `2.0` | `voice_agent.py` | Voice: barge-in needs the mic this many times louder than Scout's own echo (2.0). |
+| `VOICE_BARGE_WARM_S` | `0.6` | `voice_agent.py` | Voice: start of each reply spent measuring Scout's echo before barge-in is judged (0.6 s). |
+| `VOICE_MIC_RESTART_S` | `1.5` | `voice_agent.py` | Voice restarts the rover-mic capture after this many seconds of no real sound or the wrong rate (1.5), e.g. after an SDK restart. |
+| `VOICE_MODEL` | *(unset)* | `dashboard_server.py`, `voice_agent.py` | Realtime model id override (e.g. `gpt-realtime-2`). |
 | `VOICE_NAME` | *(unset)* | `dashboard_server.py`, `voice_agent.py` | Voice inside the provider (`marin`, `shimmer`, `matthew`, `Kore`…). |
+| `VOICE_NOISE_REDUCTION` | `'far_field' if far else 'near_field'` | `voice_agent.py` | Voice: OpenAI Realtime input noise reduction, far_field (rover default) / near_field (browser) / off. |
 | `VOICE_PROVIDER` | `openai` | `dashboard_server.py`, `personas.py`, `voice_agent.py` | `openai` · `nova_sonic` · `gemini` — which bidi speech model the voice persona builds. |
+| `VOICE_SHARE_MIC` | `1` | `voice_agent.py` | `1` (default): voice hands its echo-cancelled mic audio to the MediaHub (for `rover_watch`), and the hub stops reading the mic itself. |
 | `VOICE_TRANSCRIPTION_MODEL` | `bidi.DEFAULT_OPENAI_TRANSCRIPTION_MODEL` | `voice_agent.py` | OpenAI user-speech transcriber (default `gpt-4o-transcribe`; `off` disables transcripts). |
+| `VOICE_VAD_PREFIX_MS` | `300` | `voice_agent.py` | Voice: OpenAI server VAD audio kept before detected speech (300 ms). |
+| `VOICE_VAD_SILENCE_MS` | `500` | `voice_agent.py` | Voice: OpenAI server VAD silence that ends your turn (500 ms). |
+| `VOICE_VAD_THRESHOLD` | `'0.6' if far else '0.5'` | `voice_agent.py` | Voice: OpenAI server VAD speech threshold (0.6 rover, 0.5 browser); higher ignores more room noise. |
 
 ### Telegram
 
@@ -108,6 +127,7 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 
 | variable | default | read by | purpose |
 |---|---|---|---|
+| `ASTRA_MODEL` | `gpt-6.3-astra` | `tools/rover_watch.py` | Model `rover_watch` asks about video and sound (`gpt-6.3-astra`, Responses API, client-side `video_read`). |
 | `COSMOS_BUFFER_CAMERA` | `front` | `cosmos_buffer.py` | Cosmos ring buffer: `front` or `rear`. |
 | `COSMOS_BUFFER_DIR` | `cosmos_clips` | `cosmos_buffer.py` | Cosmos ring buffer: where finished clips are written. |
 | `COSMOS_CLIP_FPS` | `10` | `cosmos_buffer.py` | Cosmos ring buffer: encode fps. |
@@ -122,10 +142,14 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `MEDIA_HUB_ENABLED` | `auto` | `media_client.py` | `auto` · `on` · `off` — whether clients try the hub before polling the SDK directly. |
 | `MEDIA_HUB_MIC_INTERVAL` | `0.1` | `media_hub.py` | Seconds between mic buffer drains. |
 | `MEDIA_HUB_MIC_RATE` | `16000` | `media_hub.py` | Mic sample rate the hub republishes (16 kHz). |
+| `MEDIA_HUB_MIC_RESTART_S` | `5` | `media_hub.py` | Restart the rover-mic capture after this many seconds without audio (5), e.g. after an SDK restart. |
 | `MEDIA_HUB_PORT` | `8090` | `media_hub.py` | MediaHub listen port (8090). |
 | `MEDIA_HUB_REAR` | `1` | `media_hub.py` | `1` also drains the rear camera stream. |
-| `MEDIA_HUB_URL` | *(unset)* | `media_client.py` | Where clients find the hub (compose: `http://media:8090`). |
+| `MEDIA_HUB_URL` | `http://media:8090` | `dashboard_server.py`, `media_client.py`, `voice_agent.py` | Where clients find the hub (compose: `http://media:8090`). |
 | `MEDIA_HUB_VIDEO_INTERVAL` | `0.1` | `media_hub.py` | Seconds between camera pulls from the SDK (0.1 → ~10 fps). |
+| `MEDIA_HUB_WATCH_FRONT_FPS` | `4` | `media_hub.py` | Front frames per second kept in that memory (4). |
+| `MEDIA_HUB_WATCH_REAR_FPS` | `2` | `media_hub.py` | Rear frames per second kept in that memory (2). |
+| `MEDIA_HUB_WATCH_SECONDS` | `30` | `media_hub.py` | Short-term memory for `rover_watch`: seconds of front/rear/mic the hub keeps in RAM (30; `0` = off). |
 | `SCOUT_ANG_SPEED_MAX` | `1.20` | `tools/rover_pose.py` | Dead reckoning: rad/s at `angular=1.0` (1.20). |
 | `SCOUT_CAL_FILE` | `str(Path(__file__).resolve().parent.parent / '.scout_calibration.json')` | `tools/rover_pose.py` | Where speed calibration is persisted. |
 | `SCOUT_ENABLE_COSMOS` | `auto` | `tools/rover_cosmos.py` | `1`/`0` force the Cosmos tools on/off; `auto` = present when the package imports (GPU stack). Slim pins `0`. |
@@ -135,6 +159,12 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `SCOUT_POSE_FILE` | `str(Path(__file__).resolve().parent.parent / '.scout_pose.json')` | `tools/rover_pose.py` | Where the estimated pose is persisted between processes. |
 | `SCOUT_POSE_STALE_SECONDS` | `1800` | `tools/rover_pose.py` | Dead reckoning: pose flagged STALE after this long (30 min). |
 | `SCOUT_ROOM_SCAN` | `str(Path(__file__).resolve().parent.parent / 'cagatay_lab.usdz')` | `tools/room_map.py` | Path of the Apple RoomPlan `.usdz` the room-map tool parses (default `cagatay_lab.usdz`). |
+| `WATCH_MAX_PER_HOUR` | `60` | `tools/rover_watch.py` | `rover_watch` calls allowed per hour across all agents, counted from `.memory/watch_log.jsonl` (60). |
+| `WATCH_MAX_ROUNDS` | `6` | `tools/rover_watch.py` | Most Responses requests one `rover_watch` question may take (6). |
+| `WATCH_MAX_SIDE` | `1280` | `tools/rover_watch.py` | Longest side, in pixels, of any frame `rover_watch` sends to Astra (1280). |
+| `WATCH_PARALLEL` | `1` | `tools/rover_watch.py` | `1` (default): Astra may read both cameras in one round trip (~8 s instead of ~17 s live); `0` = one read at a time. |
+| `WATCH_REASONING` | `low` | `tools/rover_watch.py` | Astra reasoning effort for `rover_watch` (`low`). |
+| `WATCH_TIMEOUT_S` | `45` | `tools/rover_watch.py` | Give up on a `rover_watch` question after this many seconds (45). |
 | `YOLO_CAMERA` | `front` | `yolo_detector.py` | `front` · `rear` · `both`. |
 | `YOLO_CONF` | `0.35` | `yolo_detector.py` | Detection confidence threshold (0.35). |
 | `YOLO_DEVICE` | `auto` | `yolo_detector.py` | `cuda` · `cpu` · `auto`. |
@@ -190,7 +220,7 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `DASH_TLS_MKCERT` | `auto` | `dashboard_server.py`, `tls.py` | `auto` uses mkcert when installed for a locally-trusted cert. |
 | `DASH_TURN_SIGN` | `-1` | `dashboard_server.py` | Flip the joystick/WASD angular sign (default `-1`), independent from `ROVER_TURN_SIGN`. |
 | `SCOUT_MDNS_NAME` | `scout` | `field_setup.py`, `scout_mdns.py`, `tls.py` | mDNS name announced on the LAN (`scout` → `scout.local`). |
-| `SCOUT_PUBLIC_URL` | *(unset)* | `dashboard_server.py` | Public URL printed on the field card / QR and used for links (else the request Host). |
+| `SCOUT_PUBLIC_URL` | *(unset)* | `dashboard_server.py`, `phone_channel.py` | Public URL printed on the field card / QR and used for links (else the request Host). |
 
 ### Auth
 
@@ -234,7 +264,15 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 
 | variable | default | read by | purpose |
 |---|---|---|---|
-| `STRANDS_MODEL_ID` | *(unset)* | `dashboard_server.py` | Bedrock model id for every text persona; editable live from the cockpit ⚙️ drawer. |
+| `STRANDS_MODEL_ID` | *(unset)* | `model_provider.py` | Bedrock model id for every text persona; editable live from the cockpit ⚙️ drawer. |
 
-_156 variables, scanned from every `os.getenv` / `os.environ` in the repo._
+### Phone
+
+| variable | default | read by | purpose |
+|---|---|---|---|
+| `HOLOGRAM_POLL_SECONDS` | `30` | `phone_channel.py` | Backup poll of Hologram's `_SMS_DT_` events (30 s); `0` = webhook only. Run one poller per SIM. |
+| `HOLOGRAM_PUBLIC_MODE` | *(unset)* | `phone_channel.py` | `chat` (default): other senders get a tool-less chat reply; `ignore`: logged, no reply. |
+| `HOLOGRAM_WEBHOOK_SECRET` | *(unset)* | `phone_channel.py` | Path secret of the Hologram Alert target `POST /hooks/hologram/<secret>` (404 without it). |
+
+_189 variables, scanned from every `os.getenv` / `os.environ` in the repo._
 <!-- /gen:env -->

@@ -45,3 +45,8 @@ docs/SHOWCASE-RUNBOOK.md
 # tiny.technology fleet bridge credential (docs/MCP.md)
 .tiny-mcp.env
 site/
+
+# sim: room scans are floor plans, and training runs are large — keep both out of git
+scans/
+sim/rooms/
+runs/

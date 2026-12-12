@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-description: "Symptoms → causes → fixes, learned in the field."
+description: "Symptoms, causes and fixes, learned on the real rover — cameras, driving, auth, voice, watching, SMS, datasets, fleet and containers."
 ---
 
 # Troubleshooting
@@ -13,6 +13,12 @@ The SDK's headless Chromium is a participant in the rover's Agora channel. When 
 them. Our fork adds `is_ready()/video_alive()/rejoin()` and a watchdog loop (`VIDEO_WATCHDOG=true`, 5 s poll, 6 misses → fresh
 tokens + rejoin, backoff 30→300 s). If you run the upstream SDK, `restart sdk` is the manual equivalent.
 
+**The rover is on, but `/data` says `null` and cameras stay 404 for minutes.** Typical after the rover was off for hours. The
+SDK's page keeps rejoining with stream tokens that have expired, and camera requests from the media hub keep relaunching it
+before the watchdog can step in. `scout-compose restart sdk` fetches fresh tokens; the rover joins in about ten seconds.
+
+**The media hub has no rear camera.** It checks for one at start-up: `scout-compose restart media` once the rover streams.
+
 **Frames are black / tiny.** `ROVER_REJECT_BLACK_FRAMES`, `ROVER_BLACK_FRAME_STD`, `ROVER_MIN_FRAME_DIM` govern what the recorder
 keeps; the SDK's `IMAGE_QUALITY`/`IMAGE_FORMAT` govern what it sends.
 
@@ -22,6 +28,9 @@ keeps; the SDK's `IMAGE_QUALITY`/`IMAGE_FORMAT` govern what it sends.
 the whole duration. If a single frame is sent (e.g. from curl) the rover twitches and stops — that's expected.
 
 **Turns go the wrong way.** `ROVER_TURN_SIGN` / `DASH_TURN_SIGN` flip the angular sign for the tools / the cockpit joystick.
+
+**Every motion tool says "owner pressed STOP".** The cockpit's STOP (button or ++space++) holds all motion for 5 s, for every
+persona. It ends by itself; the hold lives in `.memory/estop.json`.
 
 **The thinker never moves.** Its drive flag is off (`.memory/personas.json` → `thinker_drive`, or `SCOUT_THINKER_DRIVE`). This is a
 feature — flip it in the cockpit's persona sheet.
@@ -47,10 +56,35 @@ curl -sk -H "Authorization: Bearer $TOKEN" https://localhost:8080/api/telemetry
 **`401 invalid_api_key` in the voice logs.** The provider key was revoked (GitHub secret scanning does this to any key that
 touches a public place — or a "secret" gist). Rotate it in `.env`, `--force-recreate voice`.
 
+**Voice is on and the speaker works, but it never answers.** Check whether the mic delivers *exact zeros* — a quiet room still
+has noise, a peak of 0 means a dead capture. Usually the rover reconnected and the browser kept the old audio track. The SDK
+page now re-attaches to the live track and the voice agent re-claims a silent mic (`🎤 rover mic is back` in its log); if it
+persists, `scout-compose restart sdk`. To look inside the browser, connect to the SDK container's Chromium debugging port and
+inspect `window.__roverMic` on the `/sdk` page.
+
 **Two things fighting over the mic.** Only one voice persona; the listener and recorder must go through the MediaHub. Check
 `scout-compose ps` for a stray `voice` container and `curl :8090/status`.
 
 **Robot interrupts itself.** Raise `ROVER_GATE_TAIL_S` (default 0.6 s) or tune `ROVER_AEC_DELAY_MS`.
+
+## Watching
+
+**"Watch budget used up".** `rover_watch` is capped at `WATCH_MAX_PER_HOUR` calls (default 60). Wait, or raise the cap.
+
+**"No recent camera frames in the media hub".** The hub is not running or the rover is not streaming — check
+`curl :8090/status` and the camera recipes above.
+
+**`OPENAI_API_KEY is not set`.** Watching always uses OpenAI, whatever the text provider is.
+
+## Phone (SMS)
+
+**Texts never arrive.** Is a poller running (`HOLOGRAM_POLL_SECONDS` > 0) or a Hologram Alert pointing at
+`/hooks/hologram/<secret>`? `GET /api/phone/status` shows the channel config and the last webhook body.
+
+**Every text is answered twice.** Two pollers for one SIM — keep exactly one dashboard polling.
+
+**A trusted number only gets chat replies.** Hologram often does not report the sender, so scout cannot match it to
+`HOLOGRAM_ALLOWED_NUMBERS` and treats it as unknown. See the status note on [Phone](../phone.md).
 
 ## Datasets
 

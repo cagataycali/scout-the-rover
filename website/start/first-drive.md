@@ -1,6 +1,6 @@
 ---
 title: First drive
-description: "Sixty seconds from a green health check to the rover doing a 360 on your command."
+description: "From a green health check to the rover turning on your command — by hand, by chat and by voice — and then watching what it recorded."
 ---
 
 # First drive
@@ -16,8 +16,9 @@ curl -s  http://localhost:8002/data | jq '.battery, .signal_level'   # the SDK s
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8002/v2/front   # 200 = a camera frame is flowing
 ```
 
-If `/v2/front` says 404 the SDK's browser has lost the Agora stream — the fork's video watchdog rejoins by itself within
-~30 s after a rover power-cycle; see [Troubleshooting](../guide/troubleshooting.md).
+If `/v2/front` says 404 the SDK's browser has lost the rover's stream. After a short power-cycle the fork's video watchdog
+rejoins by itself within about 30 s. If the rover was off for hours and `/data` still says `null` a few minutes after it
+boots, run `scout-compose restart sdk` — see [Troubleshooting](../guide/troubleshooting.md#cameras).
 
 ## 1 / Enrol your passkey
 
@@ -42,6 +43,9 @@ Type in the Ask box: *"do a slow 360 and tell me what you see"*. Tokens and tool
 you will see `rover_see` → `rover_navigate` → `rover_see` appear as receipts. The agent's system prompt is rebuilt every turn
 with live battery/GPS/IMU, the room map and its estimated pose, so it does not waste tool calls asking where it is.
 
+Then ask *"did that work?"* — scout can rewind the last move with `rover_watch` and tell you how far it really turned
+([Vision & watch](../perception.md#watch-what-just-happened)).
+
 Or from the REPL on the brain:
 
 ```bash
@@ -53,7 +57,7 @@ make run           # 🧠 REPL — same agent, same tools
 The voice persona uses the rover's own mic and speaker:
 
 ```bash
-scout-compose --profile voice up -d voice        # or tap the 🎙 pill in the cockpit
+scout-compose --profile voice up -d voice        # or tap the voice persona chip in the cockpit
 ```
 
 Say *"scout, come here"* — the persona's philosophy is **move, don't talk**: a wiggle, a spin or an approach-then-look is the

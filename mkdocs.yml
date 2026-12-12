@@ -1,11 +1,11 @@
 site_name: scout
 site_url: https://cagataycali.github.io/scout-the-rover
-site_description: "scout, a Strands agent that sees, thinks, talks and drives a FrodoBots Earth Rover Mini+, and records every drive as a LeRobot dataset."
+site_description: "scout is an AI agent that sees, thinks, talks and drives a FrodoBots Earth Rover Mini+ — and records every drive as a LeRobot dataset."
 site_author: Cagatay Cali
 repo_url: https://github.com/cagataycali/scout-the-rover
 repo_name: cagataycali/scout-the-rover
 edit_uri: edit/main/website/
-copyright: "scout / sees, thinks, drives, remembers"
+copyright: "scout / sees, thinks, drives, remembers / MIT"
 
 # docs/ is the DASHBOARD static frontend (served by dashboard_server.py); the site lives in website/
 docs_dir: website
@@ -17,7 +17,7 @@ exclude_docs: |
   hooks/
 
 extra_css:
-  - stylesheets/scout.css?v=2   # bump on CSS changes to bust browser cache
+  - stylesheets/scout.css?v=3   # bump on CSS changes to bust browser cache
 
 extra_javascript:
   # mermaid fences (class sr-diagram) are rendered by javascripts/mermaid.js from the page tokens, in both schemes
@@ -32,23 +32,26 @@ nav:
   - Home: index.md
   - Start:
       - What you need: start/hardware.md
-      - Install on the brain (Thor): start/install.md
-      - Docker compose (slim): start/docker.md
-      - Configuration (.env): start/config.md
+      - Install: start/install.md
+      - Docker compose: start/docker.md
+      - Configuration: start/config.md
       - First drive: start/first-drive.md
-  - Showcase:
-      - Dashboard: dashboard.md
+  - Features:
+      - Cockpit: dashboard.md
       - Personas: personas.md
       - Voice: voice.md
-      - Perception: perception.md
+      - Vision & watch: perception.md
+      - Phone (SMS): phone.md
       - Datasets & replay: datasets.md
-      - Fleet (tiny.technology MCP): fleet.md
+      - Autonomy: autonomy.md
+      - Fleet: fleet.md
   - Guide:
       - Architecture: guide/architecture.md
-      - Auth (passkeys + TLS): guide/auth.md
-      - Operations runbook: guide/operations.md
+      - Models & providers: guide/models.md
+      - Auth & HTTPS: guide/auth.md
+      - Operations: guide/operations.md
       - Troubleshooting: guide/troubleshooting.md
-      - Hardware & 3D files: hardware.md
+      - Hardware & 3D: hardware.md
       - Contributing: guide/contributing.md
   - Reference:
       - Tools:
@@ -57,6 +60,7 @@ nav:
           - Navigate: reference/tools/rover_navigate.md
           - Async motion: reference/tools/rover_async.md
           - Camera: reference/tools/rover_camera.md
+          - Watch: reference/tools/rover_watch.md
           - State & speaker: reference/tools/rover_state.md
           - Pose: reference/tools/rover_pose.md
           - Room map: reference/tools/room_map.md
@@ -71,6 +75,7 @@ nav:
       - Dataset schema: reference/schema.md
   - Field notes:
       - notes/index.md
+      - 2026-12-11 / Wi-Fi, latency and watching: notes/2026-12-11-wifi-latency-and-watch.md
       - 2026-06-20 / first autonomous nav: notes/2026-06-20-first-autonomous-nav.md
       - 2026-06-20 / perception test: notes/2026-06-20-autonomous-perception-test.md
       - Locate Anything (idea): notes/locate-anything.md

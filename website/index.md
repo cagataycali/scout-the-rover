@@ -1,8 +1,9 @@
 ---
 title: scout
-description: "A Strands agent that sees, thinks, talks and drives a FrodoBots Earth Rover Mini+ — every drive recorded as a LeRobot dataset."
+description: "scout is an AI agent that sees, thinks, talks and drives a FrodoBots Earth Rover Mini+ — and records every drive as a LeRobot dataset."
 hide:
   - toc
+  - navigation
 ---
 
 <div class="rh-hero" markdown>
@@ -11,137 +12,149 @@ hide:
 
 # sees / thinks / drives / remembers
 
-<p class="rh-lead"><strong>scout</strong> is a <a href="https://strandsagents.com">Strands</a> agent living on a Jetson AGX Thor that drives a
-<a href="https://www.frodobots.com/">FrodoBots Earth Rover Mini+</a>. It looks through the rover's two cameras, talks through its speaker,
-listens on its mic, takes orders from a passkey-gated web cockpit, Telegram or your voice — and <em>records every drive</em>
-as a LeRobot dataset with the agent's own reasoning aligned frame-by-frame.</p>
+<p class="rh-lead"><strong>scout</strong> turns a <a href="https://www.frodobots.com/">FrodoBots Earth Rover Mini+</a> into a robot you can
+talk to. An AI agent on a Jetson AGX Thor looks through the rover's two cameras, listens on its mic, answers through its speaker,
+drives where you ask — and <em>records every drive</em> as a LeRobot dataset with its own reasoning aligned frame by frame.</p>
 
 <div class="scout-badges" markdown>
 <a href="https://github.com/cagataycali/scout-the-rover/actions/workflows/docs.yml"><img alt="docs" src="https://github.com/cagataycali/scout-the-rover/actions/workflows/docs.yml/badge.svg"></a>
 <a href="https://github.com/cagataycali/scout-the-rover/commits/main"><img alt="last commit" src="https://img.shields.io/github/last-commit/cagataycali/scout-the-rover?style=flat-square&color=00cc60"></a>
 <a href="https://github.com/cagataycali/scout-the-rover/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-00cc60?style=flat-square"></a>
 <a href="https://huggingface.co/datasets/cagataydev/scout-earthrover-ecot"><img alt="dataset" src="https://img.shields.io/badge/🤗_dataset-scout--earthrover--ecot-ffc24a?style=flat-square"></a>
-<a href="https://strandsagents.com"><img alt="strands" src="https://img.shields.io/badge/built_with-strands_agents-00cc60?style=flat-square"></a>
+<a href="https://strandsagents.com"><img alt="built with Strands Agents" src="https://img.shields.io/badge/built_with-strands_agents-00cc60?style=flat-square"></a>
 </div>
 
 <div class="scout-3d-slot" data-scout-3d="assets/models/scout.glb" data-alt="a stylised low-poly scout rover, spinning"><div class="scout-3d"></div></div>
-<p style="text-align:center;font-size:.7rem;opacity:.7;margin-top:.3rem">a stylised stand-in, drawn from primitives — the real
-Earth Rover Mini+ CAD is linked on the <a href="hardware/">hardware page</a> (not redistributed: no license on the source repo)</p>
+<p class="scout-3d-caption">a stand-in model drawn from primitives — drag to spin it. The real CAD is linked from <a href="hardware/">Hardware &amp; 3D</a>.</p>
 
 <div class="buttons" markdown>
-[First drive in 60 s](start/first-drive.md){ .md-button .md-button--primary }
-[Open the cockpit](dashboard.md){ .md-button }
-[Tools reference](reference/tools/index.md){ .md-button }
+[Build your own](start/hardware.md){ .md-button .md-button--primary }
+[First drive](start/first-drive.md){ .md-button }
+[How it works](guide/architecture.md){ .md-button }
 </div>
 
 </div>
 
-## What is scout, in five bullets
+## What scout can do
 
-- **One agent, many faces.** The same Strands agent answers in the REPL, the web cockpit's Ask box, Telegram, a bidirectional
-  voice session over the rover's own mic and speaker, and a slow background *thinker* that wakes every minute to do one useful thing.
-  → [Personas](personas.md)
-- **Real vision, real safety.** Camera tools return actual image blocks the model sees; every motion tool clamps to `[-1, 1]`,
-  re-streams `/control` frames (the firmware wants a continuous stream) and **always auto-stops** — even on exceptions.
-  → [Tools](reference/tools/index.md)
-- **A cockpit you can trust from anywhere.** FastAPI + vanilla JS PWA, sealed behind WebAuthn passkeys and HTTPS, exposed through a
-  Cloudflare Tunnel. Joystick, cameras, live agent stream, persona switches, dataset replay. → [Dashboard](dashboard.md)
-- **Every drive is data.** A LeRobot v3 recorder captures 10 Hz video + 27-D state + 2-D action, with the agent's reasoning trace
-  as an Embodied-Chain-of-Thought sidecar and YOLO detections aligned to the same frames. → [Datasets](datasets.md)
-- **Fleet-aware.** With `TINY_MCP=1` the agents mount tiny.technology's MCP tools and can ask sibling robots (Reachy, Fomo, Q…)
-  for help — allow-listed, self-invoke refused, one hop deep. → [Fleet](fleet.md)
+<div class="sr-grid rh-home-features" markdown>
+<div class="sr-card" markdown>
+### [drive & see](dashboard.md)
+A passkey-sealed web cockpit on your phone: live front and rear cameras, a joystick, telemetry, and an Ask box where the agent
+streams its tool calls as it drives.
+</div>
+<div class="sr-card" markdown>
+### [talk](voice.md)
+A realtime voice session on the rover's own mic and speaker, with echo cancellation, so you talk *to the robot* — and it can be
+interrupted mid-sentence.
+</div>
+<div class="sr-card" markdown>
+### [watch](perception.md#watch-what-just-happened)
+The last 30 seconds of video and sound stay in memory. Ask *"did that turn work?"* and a video model watches the clip and answers.
+</div>
+<div class="sr-card" markdown>
+### [text](phone.md)
+The rover has its own SIM. Text it from any phone; it texts back, and can tell you which cell tower it is on.
+</div>
+<div class="sr-card" markdown>
+### [remember](personas.md)
+One shared memory across every way you reach it — cockpit, Telegram, voice, SMS and a slow background *thinker* that explores on its own.
+</div>
+<div class="sr-card" markdown>
+### [record](datasets.md)
+Every drive becomes a LeRobot v3 episode: two cameras, audio, 27-D state, 2-D action, plus the agent's reasoning and YOLO
+detections on the same frames.
+</div>
+<div class="sr-card" markdown>
+### [learn to drive](autonomy.md)
+Recorded drives get measured-motion labels; a room scan becomes a simulator where a navigation policy trains before it touches the real floor.
+</div>
+<div class="sr-card" markdown>
+### [ask a friend](fleet.md)
+With the fleet bridge on, scout can ask sibling robots for help over MCP — allow-listed and one hop deep.
+</div>
+</div>
 
-## How it fits together
+## How it works
+
+<div class="sr-steps" markdown>
+<div markdown>
+<b>1 / see</b>
+Camera frames, mic audio and telemetry flow through one media hub, so every consumer sees the same frame at the same time.
+</div>
+<div markdown>
+<b>2 / think</b>
+A [Strands](https://strandsagents.com) agent gets the live state in its prompt every turn and picks tools: look, watch, move, speak, remember.
+</div>
+<div markdown>
+<b>3 / drive</b>
+Motion tools clamp every command, stream it at the rate the firmware wants and always stop at the end — even when something throws.
+</div>
+<div markdown>
+<b>4 / remember</b>
+The turn is saved twice: as memory the next conversation can recall, and as a dataset episode a model can learn from.
+</div>
+</div>
 
 ```mermaid
 flowchart LR
-    subgraph clients["🌐 clients"]
-        PWA[📱 cockpit PWA]; TG[✈ Telegram]; MIC[🎙 voice]; REPL[🧠 REPL / MCP]
-    end
-    subgraph edge["🛡 edge"]
-        CF[☁️ cloudflared tunnel]; PK[🔐 passkey session]
-    end
-    subgraph thor["🧠 Jetson AGX Thor · docker compose slim"]
-        DASH["dashboard :8080 TLS<br/>FastAPI · agent · replay · personas"]
-        AG[strands agent<br/>ROVER_ALL_TOOLS]
-        SDK["earth-rovers-sdk :8002<br/>headless Chromium · Agora"]
-        HUB["media hub :8090<br/>one drainer, N subscribers"]
-        YOLO[yolo detector]
-        THK[🐢 thinker]; TEL[telegram listener]; VOX[voice agent]
-        SUP["scout-supervisor<br/>(host, unix socket)"]
-        REC[(LeRobot v3 datasets<br/>+ ECoT + detections)]
-        MEM[(.memory SQLite)]
-    end
-    ROVER((🛞 Earth Rover Mini+))
-    PWA -. HTTPS / WS .-> CF --> PK --> DASH
-    TG --> TEL --> AG; MIC --> VOX --> AG; REPL --> AG; DASH --> AG
-    AG <--> SDK; HUB --> SDK; YOLO --> HUB; VOX --> HUB
-    AG --> REC; YOLO --> REC; AG <--> MEM
-    DASH -. start/stop .-> SUP -. docker compose .-> THK & TEL & VOX
-    SDK <==>|WebRTC| ROVER
+    you["you<br/>cockpit · voice · Telegram · SMS"] --> agent["scout agent<br/>(Jetson AGX Thor)"]
+    agent <--> sdk["Earth Rovers SDK<br/>HTTP ↔ WebRTC"]
+    sdk <==> rover(("Earth Rover<br/>Mini+"))
+    sdk --> hub["media hub<br/>cameras · mic · telemetry"]
+    hub --> agent
+    agent --> data[("memory +<br/>LeRobot datasets")]
 ```
 
-Ports and services come straight from `docker-compose.slim.yml` + `docker-compose.slim.override.yml` — see [Architecture](guide/architecture.md).
+Everything runs as a handful of containers from one image on the brain; only the cockpit is exposed to the internet, through a
+Cloudflare tunnel, behind passkeys. The full picture — every service, port and trust boundary — is in
+[Architecture](guide/architecture.md).
 
-<div class="scout-ports" markdown>
-<div><b>sdk :8002</b>earth-rovers-sdk — headless Chromium joined to the rover's Agora channel; `/control` `/data` `/v2/front` `/speak`</div>
-<div><b>dashboard :8080</b>FastAPI cockpit (TLS) — agent, cameras, joystick, personas, replay; the only thing the tunnel exposes</div>
-<div><b>media :8090</b>MediaHub — single drainer for mic + cameras, fan-out to recorder / YOLO / voice</div>
-<div><b>yolo</b>Ultralytics on the hub's front stream → `detections/episode_N.jsonl` sidecars</div>
-<div><b>telegram · thinker · voice</b>persona containers (profiles), switched live from the cockpit via the host supervisor</div>
-<div><b>cloudflared</b>public hostname → `https://localhost:8080`, real TLS at the edge</div>
-</div>
+## Pick your path
 
-## Where to next
+<div class="grid cards rh-home-paths" markdown>
 
-<div class="grid cards" markdown>
-
--   :material-rocket-launch:{ .lg .middle } **Start**
+-   :material-rocket-launch:{ .lg .middle } **Build one**
 
     ---
 
-    What you need, installing on the brain, docker compose slim, the `.env` walkthrough, first drive.
+    The parts list, installing on a docker host, the `.env` walkthrough and a first drive.
 
-    [:octicons-arrow-right-24: Start here](start/hardware.md)
+    [:octicons-arrow-right-24: Start](start/hardware.md)
 
--   :material-monitor-dashboard:{ .lg .middle } **Dashboard**
-
-    ---
-
-    Passkey gate, camera tiles, glass joystick, Ask stream, persona pills, dataset replay.
-
-    [:octicons-arrow-right-24: The cockpit](dashboard.md)
-
--   :material-eye:{ .lg .middle } **Perception**
+-   :material-gamepad-variant:{ .lg .middle } **Drive it**
 
     ---
 
-    MediaHub fan-out, YOLO sidecars, the Locate-Anything "who to follow" idea.
+    The cockpit, the personas you can switch on and off, voice, watching and texting.
 
-    [:octicons-arrow-right-24: Perception](perception.md)
+    [:octicons-arrow-right-24: Features](dashboard.md)
 
--   :material-database:{ .lg .middle } **Datasets & replay**
-
-    ---
-
-    LeRobot v3, ECoT traces, why episodes are sealed, how to repair an index.
-
-    [:octicons-arrow-right-24: Datasets](datasets.md)
-
--   :material-tools:{ .lg .middle } **Tools reference**
+-   :material-wrench:{ .lg .middle } **Run it**
 
     ---
 
-    Every `@tool`, generated from the code at build time — signatures and docstrings.
+    Health checks, restart recipes, the tunnel and what to check before a demo.
+
+    [:octicons-arrow-right-24: Operations](guide/operations.md)
+
+-   :material-code-braces:{ .lg .middle } **Extend it**
+
+    ---
+
+    Every tool the agent can call, generated from the code, plus the API and every setting.
 
     [:octicons-arrow-right-24: Reference](reference/tools/index.md)
 
--   :material-wrench:{ .lg .middle } **Operations**
-
-    ---
-
-    Bring-up order, restart recipes, tunnel, watchdogs, what to check before a demo.
-
-    [:octicons-arrow-right-24: Runbook](guide/operations.md)
-
 </div>
+
+## At a glance
+
+| | |
+|---|---|
+| **body** | FrodoBots Earth Rover Mini+ — 4-wheel skid steer, front + rear camera, mic, speaker, lamp, GPS, IMU, 4G + Wi-Fi |
+| **brain** | NVIDIA Jetson AGX Thor (any arm64/amd64 docker host works for the slim image) |
+| **agent** | [Strands Agents](https://strandsagents.com), one shared toolbelt for every persona |
+| **models** | text: AWS Bedrock (default) or OpenAI `gpt-6.2-sol` · voice: OpenAI Realtime, Nova Sonic or Gemini Live · watching: `gpt-6.3-astra` — see [Models & providers](guide/models.md) |
+| **data** | LeRobot v3 datasets with ECoT reasoning and detection sidecars — [schema](reference/schema.md) |
+| **license** | MIT — code at [cagataycali/scout-the-rover](https://github.com/cagataycali/scout-the-rover) |

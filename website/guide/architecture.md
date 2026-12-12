@@ -1,96 +1,129 @@
 ---
 title: Architecture
-description: "How a prompt becomes wheel motion: the agent, the toolbelt, the SDK bridge, the hub, the recorder, the personas and the gate."
+description: "How a sentence becomes wheel motion: the faces, the shared brain, the toolbelt, the SDK bridge, the media hub, the recorder — and the trust boundaries between them."
 ---
 
 # Architecture
 
-```
-┌──────────────┐   HTTP    ┌──────────────────┐  WebRTC/RTM  ┌──────────────┐
-│ agent.py     │ ────────► │ earth-rovers-sdk │ ───────────► │  Earth Rover │
-│ (Strands)    │  :8002    │ headless Chromium│   Agora      │    Mini+     │
-│ voice_agent  │           │ /control /data   │              │   🛞 scout   │
-└──────────────┘           │ /v2/front /speak │              └──────────────┘
+Everything in scout is a client of **one HTTP surface** — the Earth Rovers SDK, which turns the rover's WebRTC link into plain
+HTTP — and one **brain** — a Strands agent with the whole rover toolbelt. The rest is plumbing that lets many faces share that
+brain safely.
+
+```text
+┌───────────────┐   HTTP    ┌──────────────────┐   WebRTC (Agora)   ┌──────────────┐
+│ scout agent   │ ────────► │ earth-rovers-sdk │ ─────────────────► │ Earth Rover  │
+│ (Strands)     │   :8002   │ headless Chrome  │                    │    Mini+     │
+└───────────────┘           │ /control /data   │                    └──────────────┘
+                            │ /v2/front /speak │
+                            └──────────────────┘
 ```
 
-Everything in scout is a *client* of one HTTP surface — the Earth Rovers SDK — and one *brain* — a Strands agent with
-`ROVER_ALL_TOOLS`. The rest is plumbing that lets many faces share that brain safely.
-
-## The layers
+## The whole system
 
 ```mermaid
-flowchart TB
-    subgraph faces["faces (personas)"]
-        REPL[agent.py REPL]; DASH[dashboard Ask · /ws/chat · /api/chat]; TG[telegram_listener.py]
-        THK[thinker_loop.py]; VOX[voice_agent.py]; LIS[listener_loop.py]; MCP[mcp_server_entry.py]
+flowchart LR
+    subgraph clients["clients"]
+        PWA[cockpit PWA]; TG[Telegram]; SMS[SMS]; MIC[rover voice]; REPL[REPL / MCP]
     end
-    subgraph brain["brain"]
-        BA["build_agent() / build_voice_agent()<br/>system prompt rebuilt every turn:<br/>memory · live state · room map · pose · perception"]
-        TOOLS["tools/ → ROVER_ALL_TOOLS<br/>vision · motion · state · spatial · memory · record · comms · (cosmos)"]
-        MEM[(memory.py · .memory SQLite)]
-        FLEET["tools/tiny_mcp.py<br/>fleet tools when TINY_MCP=1"]
+    subgraph edge["edge"]
+        CF[cloudflared tunnel]; PK[passkey session]
     end
-    subgraph body["body"]
-        RC["tools/_rover_common.py<br/>sdk_post/get · thinker drive gate"]
+    subgraph thor["Jetson AGX Thor · docker compose (slim)"]
+        DASH["dashboard :8080 (TLS)<br/>cockpit · agent · replay · phone"]
+        AG["scout agent<br/>ROVER_ALL_TOOLS"]
         SDK["earth-rovers-sdk :8002"]
-        HUB["media_hub.py :8090"]
-        REC["tools/_recorder_engine.py<br/>LeRobot v3 + ECoT sidecar"]
-        YOLO[yolo_detector.py]
+        HUB["media hub :8090<br/>one reader · 30 s memory"]
+        YOLO[yolo]
+        THK[thinker]; TEL[telegram]; VOX[voice]
+        SUP["scout-supervisor<br/>(host, unix socket)"]
+        REC[("LeRobot datasets<br/>+ ECoT + detections")]
+        MEM[(".memory (SQLite)")]
     end
-    faces --> BA --> TOOLS --> RC --> SDK
-    BA <--> MEM; BA -.-> FLEET
-    HUB --> SDK; REC --> HUB; YOLO --> HUB; TOOLS --> REC
+    subgraph cloud["model APIs"]
+        LLM["text model<br/>Bedrock or OpenAI"]
+        RT["realtime voice"]
+        AST["gpt-6.3-astra<br/>(watch)"]
+        HOL["Hologram API"]
+    end
+    ROVER((Earth Rover Mini+))
+    PWA -. HTTPS / WS .-> CF --> PK --> DASH
+    SMS -.-> HOL -. webhook .-> CF
+    TG --> TEL --> AG; MIC --> VOX; REPL --> AG; DASH --> AG
+    AG <--> SDK; HUB --> SDK; YOLO --> HUB; VOX --> HUB
+    AG --> REC; YOLO --> REC; AG <--> MEM
+    AG --> LLM; VOX --> RT; AG --> AST; DASH --> HOL
+    DASH -. start / stop .-> SUP -. docker compose .-> THK & TEL & VOX
+    SDK <==>|WebRTC| ROVER
 ```
 
+## Three layers
+
 ### Faces
-Every entry point builds the **same** agent. `agent.py` owns `build_agent(persona=…, fleet=…)`; `voice_agent.py` owns the bidi
-variant; `mcp_server_entry.py` exposes the toolbelt to Claude/Cursor as an MCP server. Personas differ only in *prompt persona*,
-*channel* and whether they get [fleet tools](../fleet.md).
+
+Every entry point builds the **same** agent. `agent.py` owns `build_agent(persona=…, fleet=…)`; `voice_agent.py` owns the
+bidirectional speech variant; `mcp_server_entry.py` exposes the toolbelt to other AI clients as an MCP server; the dashboard
+also answers SMS through `phone_channel.py`. Faces differ only in their persona prompt, their channel, and whether they get
+[fleet tools](../fleet.md). The [Personas](../personas.md) page lists them.
 
 ### Brain
-- **Per-turn state injection** — the system prompt is rebuilt each turn with `recall_block()` (memory), `live_state_block()`
-  (battery/GPS/IMU/lamp from `/data`), `spatial_block()` (room map + pose) and `perception_block()` (latest YOLO). No defensive
-  "where am I" tool calls.
-- **Real vision** — `rover_see` returns Converse-format image blocks; the model *sees* the frame.
-- **Memory** — `memory.py` keeps turns, observations and reflections in `.memory/` SQLite, shared by all personas.
+
+- **The prompt is rebuilt every turn** with recent memory, live telemetry (battery, GPS, IMU, lamp), the room map and estimated
+  pose, and the latest detections. The agent does not waste tool calls asking where it is.
+- **Real vision.** `rover_see` returns image blocks, so the model looks at the pixels itself; `rover_watch` hands a clip with
+  sound to a video model ([Vision & watch](../perception.md)).
+- **One memory.** `memory.py` keeps turns, observations and reflections in `.memory/` (SQLite), shared by every persona.
+- **Any model.** `model_provider.py` picks the text model per build — Bedrock by default, OpenAI with one setting
+  ([Models & providers](models.md)).
 
 ### Body
-- **Safety in one place** — `rover_move` clamps to `[-1, 1]`, re-streams `/control` (the firmware wants a continuous stream)
-  and always auto-stops after `duration`, even on exceptions. `rover_navigate` batches steps; `rover_async` streams from a
-  background queue so the agent keeps thinking while it rolls.
-- **The thinker drive gate** — `_rover_common.sdk_post` refuses `/control` when `SCOUT_PERSONA=thinker` and the owner's
-  `thinker_drive` flag is off (stop frames still pass). The autonomous persona physically cannot drive unless allowed.
-- **MediaHub** — one drainer for mic + cameras, fan-out to recorder/YOLO/voice/cockpit ([Perception](../perception.md)).
-- **Recorder** — every turn with ≥1 action becomes a LeRobot episode; reasoning traces and detections are aligned sidecars
+
+- **Safety in one place.** `rover_move` clamps to `[-1, 1]`, re-sends `/control` for the whole duration (the firmware wants a
+  continuous stream) and always stops afterwards, even when something throws. `rover_navigate` runs a sequence of steps;
+  `rover_async` streams from a background queue so the agent can keep thinking while it rolls.
+- **Gates in the one function every motion goes through.** `_rover_common.sdk_post` refuses motion while the owner's STOP hold
+  is active, and refuses the thinker's motion while *thinker drive* is off. Stop commands always pass.
+- **The media hub** reads cameras, mic and telemetry once and fans them out ([Vision & watch](../perception.md#the-media-hub)).
+- **The recorder** saves every turn that moved as a LeRobot episode, with reasoning and detections aligned
   ([Datasets](../datasets.md)).
 
-## Deployment shape
+## What runs where
 
-Seven containers from one image plus two host processes — see [Docker compose](../start/docker.md) for the table and
-[Personas](../personas.md) for why the supervisor lives on the host. The cockpit (:8080) is the only public surface; the SDK
-(:8002) and hub (:8090) stay on the LAN.
+| service | port | what |
+|---|---|---|
+| `sdk` | 8002 | earth-rovers-sdk — a headless Chromium in the rover's Agora channel; `/control`, `/data`, `/v2/front`, `/v2/rear`, `/speak`, `/rover-mic` |
+| `dashboard` | 8080 (TLS) | the cockpit, its agent, replay, the SMS channel — the only thing the tunnel exposes |
+| `media` | 8090 | the media hub — one reader for mic, cameras and telemetry, 30 s of memory |
+| `yolo` | — | detections on the hub's front stream, written beside each episode |
+| `telegram` · `thinker` · `voice` | — | persona containers, switched from the cockpit through the host supervisor |
+| `cloudflared` (host) | — | the public hostname → `https://localhost:8080`, real TLS at the edge |
+| `scout-supervisor` (host) | unix socket | starts and stops the persona containers for the dashboard |
+
+The SDK and the media hub stay on the LAN. Details per service: [Docker compose](../start/docker.md).
 
 ## Trust boundaries
 
-| boundary | mechanism |
+| boundary | how it is held |
 |---|---|
-| internet → cockpit | Cloudflare tunnel (real TLS) → self-signed origin → **WebAuthn passkey session** on every `/api/*` and WS |
-| cockpit → persona containers | host-side **scout-supervisor** over a unix socket, fixed allow-list, token, audit log — no docker socket in any container |
-| autonomous persona → wheels | `thinker_drive` flag checked in `sdk_post` |
-| sibling robot → scout | `POST /api/chat` builds the agent with `fleet=True` → no fleet tools → one hop max |
-| agent containers → fleet | `.tiny-mcp.env` only mounted into dashboard/telegram/thinker/voice; `sdk`/`media`/`yolo` never see the token |
+| internet → cockpit | Cloudflare tunnel (real TLS) → self-signed origin → a **passkey session** on every `/api/*` route and WebSocket |
+| internet → SMS webhook | a secret in the webhook path; unknown senders get chat-only replies or none ([Phone](../phone.md)) |
+| cockpit → persona containers | the host supervisor over a unix socket: fixed allow-list, shared token, audit log — no docker socket in any container |
+| any persona → wheels | the owner's STOP hold, checked in `sdk_post` |
+| thinker → wheels | the *thinker drive* switch, checked in `sdk_post` |
+| sibling robot → scout | `POST /api/chat` builds the agent with no fleet tools → one hop at most |
+| containers → fleet token | `.tiny-mcp.env` is mounted into the agent containers only; `sdk`, `media` and `yolo` never see it |
 
 ## Repository map
 
 | path | what |
 |---|---|
-| `agent.py` `voice_agent.py` `thinker_loop.py` `telegram_listener.py` `listener_loop.py` | the personas |
-| `dashboard_server.py` `dashboard_replay.py` `personas.py` `auth.py` `tls.py` `scout_mdns.py` `field_setup.py` | the cockpit and its gate |
-| `docs/` | the cockpit's **static frontend** (`index.html`, `replay.html`, `js/`, `css/`) — served by the dashboard, not this site |
+| `agent.py` `voice_agent.py` `thinker_loop.py` `telegram_listener.py` `listener_loop.py` `mcp_server_entry.py` | the faces |
+| `model_provider.py` `memory.py` | the model choice and the shared memory |
+| `dashboard_server.py` `dashboard_replay.py` `phone_channel.py` `personas.py` `auth.py` `tls.py` `scout_mdns.py` `field_setup.py` | the cockpit and its gate |
+| `docs/` | the cockpit's **web frontend** (`index.html`, `replay.html`, `js/`, `css/`) — served by the dashboard, not this site |
 | `website/` | this documentation site (`mkdocs.yml`, `website/hooks/gen.py`) |
-| `tools/` | `@tool` modules + engines (`_recorder_engine.py`, `_controller_engine.py`, `_rover_common.py`) |
+| `tools/` | every `@tool` module (motion, camera, watch, state, pose, room map, record, memory, telegram, phone, voice bridge, fleet) and their engines |
 | `media_hub.py` `media_client.py` `yolo_detector.py` `cosmos_buffer.py` | perception |
-| `memory.py` `tools/rover_memory.py` `tools/reasoning_log.py` | the shared brain |
-| `deploy/` | `scout_supervisor.py` + systemd units |
+| `sim/` `tools/nav_ecot.py` | the [autonomy](../autonomy.md) research |
+| `deploy/` | the host supervisor and systemd units |
 | `docker/entrypoint.sh` `Dockerfile.scout.slim` `docker-compose.slim*.yml` | the image and the stack |
-| `tests/` | pytest — auth tokens, episode index, personas, tiny_mcp, docs drift |
+| `tests/` | pytest — auth, personas, episode index, voice, watch, phone, sim, fleet, docs drift |

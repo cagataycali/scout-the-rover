@@ -1,12 +1,12 @@
 ---
 title: Docker compose (slim)
-description: "Every service in docker-compose.slim.yml + the override, what it mounts, which profile starts it."
+description: "Every service in the slim stack: what it runs, what it mounts, which profile starts it — and the commands for its whole lifecycle."
 ---
 
 # Docker compose (slim)
 
 Two files, one image. `docker-compose.slim.yml` defines the core; `docker-compose.slim.override.yml` adds the media hub,
-YOLO and the supervisor socket mount. Always pass both:
+YOLO and the supervisor socket mount. Always pass both — the rest of this site uses this alias:
 
 ```bash
 alias scout-compose='docker compose -f docker-compose.slim.yml -f docker-compose.slim.override.yml'
@@ -45,7 +45,7 @@ flowchart TB
 |---|---|---|---|---|---|
 | `sdk` | `scout-slim-sdk` | `sdk` | **8002** | core | no |
 | `dashboard` | `scout-slim-dashboard` | `dashboard` | **8080** (TLS) | core | yes |
-| `media` | `scout-slim-media` | `media` | **8090** | `media` `yolo` `all` | no |
+| `media` | `scout-slim-media` | `media` | **8090** (LAN only) | `media` `yolo` `all` | no |
 | `yolo` | `scout-slim-yolo` | `yolo` | — | `yolo` `all` | no |
 | `telegram` | `scout-slim-telegram` | `telegram` | — | `telegram` `all` | yes |
 | `thinker` | `scout-slim-thinker` | `thinker` | — | `thinker` `all` | yes |

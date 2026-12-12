@@ -2,12 +2,16 @@
 
 {% block site_meta %}
   {{ super() }}
-  <meta name="description" content="scout, a Strands agent that sees, thinks, talks and drives a FrodoBots Earth Rover Mini+ from a Jetson AGX Thor: voice, Telegram, a passkey-gated cockpit, a slow thinker, one shared brain, every drive recorded as a LeRobot dataset." />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="{{ page.title if page.title else config.site_name }} | scout" />
-  <meta property="og:description" content="{{ config.site_description }}" />
-  <meta property="og:image" content="{{ 'assets/mark.svg' | url }}" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:site_name" content="scout docs" />
+  <meta property="og:title" content="{{ page.title if page.title and not page.is_homepage else 'scout' }} | scout docs" />
+  <meta property="og:description" content="{{ (page.meta.description if page.meta and page.meta.description else config.site_description) | e }}" />
+  <meta property="og:url" content="{{ page.canonical_url }}" />
+  <meta property="og:image" content="{{ config.site_url }}/assets/social.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="{{ config.site_url }}/assets/social.png" />
   <meta name="theme-color" content="#ffffff" />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
 {% endblock %}

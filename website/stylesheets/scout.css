@@ -1,4 +1,4 @@
-/* scout docs, in the Strands design language (strands-labs/robots docs/stylesheets/extra.css): black or white surfaces, the Strands green (#007a3d on paper, #00cc60 on black, the same pair the cockpit in docs/css/style.css uses), the pixel STRANDS wordmark, JetBrains Mono headings over Space Grotesk text, GitHub code colours. The first part mirrors extra.css (as the neon-the-g1 docs do); the scout section at the end restyles this site's own markup (hero, badges, 3D rover card, shots, ports, cards) in the same tokens. */
+/* scout docs: black or white surfaces, the scout green (#007a3d on paper, #00cc60 on black, the same pair the cockpit in docs/css/style.css uses), the pixel SCOUT wordmark, JetBrains Mono headings over Space Grotesk text, GitHub code colours. The token layer started from the Strands robots docs (strands-labs/robots docs/stylesheets/extra.css). The first part mirrors extra.css (as the neon-the-g1 docs do); the scout section at the end restyles this site's own markup (hero, badges, 3D rover card, shots, ports, cards) in the same tokens. */
 
 :root {
   --sr-radius: 8px;
@@ -129,7 +129,7 @@
 [data-md-color-scheme="slate"] .md-typeset .highlight, [data-md-color-scheme="slate"] .md-typeset pre > code { background: var(--md-code-bg-color); }
 .md-typeset .highlight span.filename { background: var(--sr-term-head); color: var(--md-code-fg-color); }
 
-/* Header: one row. Wordmark out to strandsagents.com, /robots home, the sections inline, then search, GitHub stars, Discord, theme. */
+/* Header: one row. The SCOUT wordmark and /docs link home, the sections inline, then search, GitHub stars, theme. */
 .md-header { background: var(--md-default-bg-color); color: var(--sr-fg); box-shadow: none; border-bottom: 1px solid var(--md-default-fg-color--lightest); }
 .md-header__inner { height: 3.4rem; gap: 0.3rem; padding: 0 1.2rem; }
 /* Full width, as on strandsagents.com: the grid spans the window, the reading column keeps its measure. */
@@ -141,7 +141,8 @@
   .md-sidebar--primary { margin-left: 0.6rem; }
   .md-content__inner > :not(.sr-pagehead), .sr-lede { max-width: 44rem; }
   }
-.sr-brand { display: flex; padding: 0.3rem 0.2rem; }
+.sr-brand { display: flex; align-items: center; padding: 0.3rem 0.2rem; color: var(--sr-fg); }
+.sr-brand:hover .sr-brand-project { color: var(--sr-accent); }
 .sr-wordmark svg { display: block; height: 1.15rem; width: auto; fill: var(--sr-accent); }
 .md-nav__button.md-logo .sr-wordmark svg { height: 0.9rem; }
 .sr-brand-project, .sr-project { font-family: var(--sr-mono); font-size: 0.85rem; font-weight: 600; color: var(--sr-fg); margin-left: 0.45rem; }
@@ -162,7 +163,6 @@
   .md-search__inner { width: 8rem; }
   .sr-menu { display: none; }
 }
-@media (max-width: 76.234375em) { .sr-brand-project { display: none; } }
 @media (min-width: 60em) and (max-width: 76.234375em) { .md-search { margin-left: auto; } }
 @media (max-width: 59.984375em) { .md-header__button[for="__search"] { margin-left: auto; } }
 
@@ -323,7 +323,7 @@
 .md-typeset .scout-3d-slot { margin: 0 auto 0.4rem; max-width: 44rem; }
 model-viewer.scout-3d, .scout-3d { display: block; width: 100%; height: 360px; background: var(--md-default-bg-color); border: 1px solid var(--sr-card-border); border-radius: var(--sr-radius); --poster-color: transparent; transition: border-color 120ms ease; }
 model-viewer.scout-3d:hover { border-color: var(--sr-accent); }
-.md-typeset .scout-3d-slot + p { font-family: var(--sr-mono); font-size: 0.62rem !important; letter-spacing: 0.02em; color: var(--sr-muted); opacity: 1 !important; max-width: 60ch; margin: 0.4rem auto 1.4rem; }
+.md-typeset .scout-3d-caption { font-family: var(--sr-mono); font-size: 0.62rem; letter-spacing: 0.02em; color: var(--sr-muted); max-width: 60ch; margin: 0.4rem auto 1.4rem; text-align: center; }
 
 /* Shots: one figure or the two-up grid, images on a 1px rule, mono captions. */
 .md-typeset figure.rh-shot { margin: 0 0 2rem; }
@@ -395,3 +395,28 @@ model-viewer.scout-3d:hover { border-color: var(--sr-accent); }
   .md-typeset .buttons .md-button { flex: 1 1 0; min-width: 0; }
   model-viewer.scout-3d, .scout-3d { height: 260px; }
 }
+
+/* Home: the see / think / drive / remember loop as four numbered columns on a rule. */
+.md-typeset .sr-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.2rem; margin: 1.2rem 0 1.6rem; }
+.md-typeset .sr-steps > div { border-top: 2px solid var(--sr-accent); padding-top: 0.7rem; font-size: 0.74rem; line-height: 1.55; color: var(--md-default-fg-color--light); }
+.md-typeset .sr-steps > div > p { margin: 0; }
+.md-typeset .sr-steps b { display: block; font-family: var(--sr-mono); font-size: 0.8rem; color: var(--sr-fg); margin-bottom: 0.35rem; }
+.md-typeset .sr-grid .sr-card > p { margin: 0; }
+.md-typeset .sr-grid .sr-card h3 { margin-top: 0; }
+@media (max-width: 60em) { .md-typeset .sr-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 40em) { .md-typeset .sr-steps { grid-template-columns: minmax(0, 1fr); } }
+/* Home hides the sidebar; keep the column at reading width, centred (desktop only: on phones Material's own margins apply). */
+@media (min-width: 60em) {
+  .md-content:has(.rh-hero) .md-content__inner { max-width: 60rem; margin-inline: auto; }
+  .md-content:has(.rh-hero) .md-content__inner > * { max-width: none; }
+}
+/* Home grids: the eight feature cards four across, the four paths two across. */
+@media (min-width: 60em) {
+  .md-typeset .rh-home-features.sr-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; }
+  .md-typeset .rh-home-features .sr-card { padding: 0.95rem 1rem; }
+}
+@media (min-width: 45em) { .md-typeset .rh-home-paths.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 60em) { .md-typeset .rh-home-paths.grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* At-a-glance tables: label column in mono, no header row. */
+.md-typeset table:not([class]) thead:has(th:empty) { display: none; }
+.md-typeset table:not([class]) td:first-child > strong:only-child { font-family: var(--sr-mono); font-weight: 600; white-space: nowrap; }
