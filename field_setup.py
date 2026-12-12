@@ -75,14 +75,14 @@ def png_qr(data: str, path: Path) -> None:
 
 
 def wordmark_svg() -> str:
-    """The STRANDS wordmark (docs/media/branding/strands-wordmark.svg) for server-rendered pages;
-    empty string when the asset is missing so a page never fails on branding."""
+    """The SCOUT wordmark (docs/media/branding/scout-wordmark.svg) for server-rendered pages;
+    plain "scout" when the asset is missing so a page never fails on branding."""
     try:
-        svg = (Path(__file__).resolve().parent / "docs" / "media" / "branding" / "strands-wordmark.svg").read_text()
+        svg = (Path(__file__).resolve().parent / "docs" / "media" / "branding" / "scout-wordmark.svg").read_text()
         svg = re.sub(r"<!--.*?-->", "", svg, flags=re.S)
         return re.sub(r">\s+<", "><", svg).strip()
     except Exception:
-        return ""
+        return "<b>scout</b>"
 
 
 HTML_CARD = """<!DOCTYPE html><html><head><meta charset="utf-8">
@@ -114,7 +114,7 @@ HTML_CARD = """<!DOCTYPE html><html><head><meta charset="utf-8">
   @media print {{ :root {{ --bg:#fff; --fg:#000; --fg-light:#333; --muted:#777; --line:#ccc; --line-strong:#000; --accent:#007a3d; }} .card {{ border-color:#000; }} }}
 </style></head><body>
 <div class="card">
-  <div class="brand">{wordmark}<b>/scout</b></div>
+  <div class="brand">{wordmark}</div>
   <p class="sub">field setup · scan to drive</p>
   <div class="qr"><img src="data:image/png;base64,{qr_b64}" alt="QR"></div>
   <div class="url">{url}</div>

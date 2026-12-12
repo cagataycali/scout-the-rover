@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib
+import inspect
 import json
 import re
 import sys
@@ -376,6 +377,13 @@ def test_requirements_pin_the_supported_window():
 
 
 # ── end to end on the real BidiAgent (fake model, no network) ──────────────
+def _mk(cls, **kw):
+    """Build a strands event with only the arguments this strands version takes
+    (1.59 added content_id to audio deltas and dropped reason from barge-in)."""
+    params = inspect.signature(cls.__init__).parameters
+    return cls(**{k: v for k, v in kw.items() if k in params})
+
+
 def test_real_bidi_agent_runs_the_rover_adapters_end_to_end(va, monkeypatch):
     """agent.run(inputs=[rover mic, briefing], outputs=[rover speaker]) on the installed BidiAgent:
     the mic's AudioDelta and the briefing's TextBlock reach model.send, and the model's
@@ -399,12 +407,16 @@ def test_real_bidi_agent_runs_the_rover_adapters_end_to_end(va, monkeypatch):
             pass
 
         async def send(self, content):
-            self.got.append(type(content).__name__)
-            if isinstance(content, bidi.TextBlock):
-                await self.q.put(ev.BidiBargeInEvent(reason="user_speech"))
-            pcm = content.source["bytes"] if isinstance(content, bidi.AudioDelta) else b"\x05\x00" * 240
-            await self.q.put(ev.BidiAudioDeltaEvent(audio=base64.b64encode(pcm).decode(), format="pcm",
-                                                    sample_rate=24000, channels=1))
+            # 1.59 wraps user text in BidiMessage(content=[TextBlock]); 1.57 sent the TextBlock itself
+            inner = getattr(content, "content", None)
+            item = inner[0] if isinstance(inner, list) and inner else content
+            self.got.append(type(item).__name__)
+            if isinstance(item, bidi.TextBlock):
+                await self.q.put(_mk(ev.BidiBargeInEvent, reason="user_speech"))
+            await self.q.put(ev.BidiResponseStartEvent(response_id=f"r{len(self.got)}"))  # as real models do
+            pcm = item.source["bytes"] if isinstance(item, bidi.AudioDelta) else b"\x05\x00" * 240
+            await self.q.put(_mk(ev.BidiAudioDeltaEvent, audio=base64.b64encode(pcm).decode(), format="pcm",
+                                 sample_rate=24000, channels=1, content_id=f"a{len(self.got)}"))
 
         async def receive(self):
             while True:
@@ -453,3 +465,173 @@ def test_real_bidi_agent_runs_the_rover_adapters_end_to_end(va, monkeypatch):
     kinds = [c[1] for c in posts.calls]
     assert "rover-mic/start" in kinds and "rover-speaker/start" in kinds
     assert kinds.count("rover-speaker/push") >= 2 and "rover-speaker/clear" in kinds
+
+
+# ── echo gate / barge-in ───────────────────────────────────────────────────────────────────────
+
+class _Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def _gate(va, clock, **kw):
+    kw.setdefault("tail_s", 0.5)
+    return va._SpeakGate(clock=clock, wall=clock, busy_until=lambda: 0.0, **kw)
+
+
+def test_gate_tracks_playout_time_instead_of_stacking_the_tail(va):
+    clk = _Clock()
+    g = _gate(va, clk)
+    for _ in range(10):                      # ten 0.1 s chunks pushed in one burst
+        g.mark_speaking(0.1)
+    clk.t += 1.4                             # 1.0 s of audio + 0.5 s tail → still speaking
+    assert g.speaking()
+    clk.t += 0.2                             # the old gate added the tail per chunk (6 s here)
+    assert not g.speaking()
+
+
+def test_gate_mutes_scout_echo_but_lets_the_owner_barge_in(va):
+    clk = _Clock()
+    g = _gate(va, clk, warm_s=0.4, hold_s=0.2, ratio=2.0, min_rms=300)
+    g.mark_speaking(5.0)
+    for _ in range(10):                      # 1 s of Scout's own echo at ~800 rms
+        assert g.admit(800, 0.1) == "echo"
+        clk.t += 0.1
+    assert g.admit(1200, 0.1) == "echo"      # a little louder than the echo: still echo
+    clk.t += 0.1
+    verdicts = []
+    for _ in range(3):                       # the owner talks over it at ~4000 rms
+        verdicts.append(g.admit(4000, 0.1))
+        clk.t += 0.1
+    assert verdicts == ["echo", "barge", "open"]
+    assert g.drop_output
+
+
+def test_gate_with_barge_in_off_is_half_duplex(va):
+    clk = _Clock()
+    g = _gate(va, clk, barge=False)
+    g.mark_speaking(2.0)
+    for _ in range(10):
+        assert g.admit(20000, 0.1) == "echo"
+        clk.t += 0.1
+    clk.t += 2.0
+    assert g.admit(20000, 0.1) == "open"
+
+
+def test_gate_counts_rover_speak_tts_as_speaking(va):
+    clk = _Clock()
+    busy = {"until": clk.t + 3.0}
+    g = va._SpeakGate(tail_s=0.5, clock=clk, wall=clk, busy_until=lambda: busy["until"])
+    assert g.speaking()
+    clk.t += 3.1
+    assert not g.speaking()
+
+
+def test_mic_sends_silence_for_echo_then_preroll_on_barge_in(va, monkeypatch):
+    class _AP:
+        def process(self, near, far):
+            return near
+
+    clk = _Clock()
+    gate = _gate(va, clk)
+    verdicts = iter(["echo", "echo", "barge", "open"])
+    gate.admit = lambda rms, secs: next(verdicts)
+    ref = va._RefBuffer(max_samples=48000)
+    inp = va._RoverAudioInput("http://sdk", _AP(), ref, 24000, gate)
+    inp._rate, inp._preroll_bytes = 24000, 24000 * 2   # 1 s pre-roll
+    chunks = [bytes([i, 0]) * 240 for i in (1, 2, 3, 4)]
+    out = [inp._process(c) for c in chunks]
+    assert out[0] == out[1] == b"\x00" * 480          # echo → silence
+    assert out[2] == chunks[0] + chunks[1] + chunks[2]  # barge → pre-roll + now
+    assert out[3] == chunks[3] and inp._barge_pending
+
+
+def test_output_drops_the_interrupted_reply_until_the_next_one(va, monkeypatch):
+    posts = _Posts()
+    monkeypatch.setattr(va.requests, "post", posts.post)
+    gate = va._SpeakGate(tail_s=0.1, busy_until=lambda: 0.0)
+    out = va._RoverAudioOutput("http://sdk", va._RefBuffer(max_samples=48000), gate)
+    b64 = base64.b64encode(b"\x10\x00" * 240).decode()
+    delta = {"type": "bidi_audio_delta", "audio": b64, "format": "pcm", "sample_rate": 24000, "channels": 1}
+
+    async def go():
+        await out.start(_FakeAgent(24000))
+        await out({"type": "bidi_barge_in", "reason": "user_speech"})
+        await out(dict(delta))                             # tail of the old reply: dropped
+        await out({"type": "bidi_response_start", "response_id": "r2"})
+        await out(dict(delta))                             # the new reply plays
+        await out.stop()
+
+    asyncio.run(go())
+    assert [c[1] for c in posts.calls].count("rover-speaker/push") == 1
+
+
+def test_dropping_an_interrupted_reply_expires_on_its_own(va):
+    clk = _Clock()
+    g = _gate(va, clk)
+    g.drop_output = True
+    assert g.drop_output
+    clk.t += 2.1                             # no response-start event came: play again anyway
+    assert not g.drop_output
+
+
+def test_openai_session_params_enable_interrupts_and_noise_reduction(va):
+    rover = va._openai_input_params("rover")["audio"]["input"]
+    laptop = va._openai_input_params("laptop")["audio"]["input"]
+    assert rover["turn_detection"]["interrupt_response"] is True
+    assert rover["turn_detection"]["type"] == "server_vad"
+    assert rover["noise_reduction"] == {"type": "far_field"}
+    assert laptop["noise_reduction"] == {"type": "near_field"}
+    assert rover["turn_detection"]["threshold"] > laptop["turn_detection"]["threshold"]
+
+
+def test_rover_mic_shares_its_echo_cancelled_audio_with_the_media_hub(va, monkeypatch):
+    """One reader for the browser mic: voice drains it and hands the AEC'd audio to the hub
+    (rover_watch's memory), tagged src=voice so the hub stops draining it too."""
+    posts = _Posts()
+    monkeypatch.setattr(va.requests, "post", posts.post)
+    monkeypatch.setenv("MEDIA_HUB_URL", "http://media:8090")
+    gate = va._SpeakGate(tail_s=0.1)
+    ap = va.AudioProcessor(sample_rate=48000, echo_cancellation=True, noise_suppression=True,
+                           auto_gain_control=True, stream_delay_ms=1)
+    inp = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(max_samples=48000), 48000, gate, poll_interval=0.01)
+    inp._rate = 24000
+    inp._process(b"\x20\x00" * 480)
+    assert len(inp._share) == 1 and len(inp._share[0]) == 960
+    inp._publish_mic(b"".join(inp._share))
+    sent = [c for c in posts.calls if c[1] == "publish/mic"]
+    assert sent and sent[0][2]["meta"] == {"rate": 24000, "fmt": "pcm16_b64", "src": "voice"}
+    monkeypatch.setenv("VOICE_SHARE_MIC", "0")
+    off = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(max_samples=48000), 48000, gate)
+    off._rate = 24000
+    off._process(b"\x20\x00" * 480)
+    assert off._share == []
+
+
+def test_rover_mic_reclaims_a_dead_or_hijacked_capture(va, monkeypatch):
+    """Exact zeros (capture on an ended track) or nothing at all (SDK restarted) for a while ->
+    claim the capture again; audio at another rate (the hub restarted it) is resampled and reclaimed."""
+    posts = _Posts()
+    monkeypatch.setattr(va.requests, "post", posts.post)
+    gate = va._SpeakGate(tail_s=0.1)
+    ap = va.AudioProcessor(sample_rate=48000, echo_cancellation=True, noise_suppression=True,
+                           auto_gain_control=True, stream_delay_ms=1)
+    inp = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(max_samples=48000), 48000, gate)
+    inp._rate, inp._restart_s = 24000, 1.5
+    b64 = lambda pcm: base64.b64encode(pcm).decode()
+    zeros, sound = b64(b"\x00\x00" * 2400), b64(b"\x30\x00\xd0\xff" * 1200)
+    assert inp._ingest({"rate": 24000, "chunks": [sound]}, now=10.0) is False
+    assert inp._ingest({"rate": 24000, "chunks": [zeros]}, now=11.0) is False      # brief silence is fine
+    assert inp._ingest({"rate": 24000, "chunks": [zeros]}, now=11.6) is True       # 1.6 s of exact zeros
+    inp._claim_mic()
+    assert ("post", "rover-mic/start", {"rate": 24000}) in posts.calls
+    assert inp._ingest({"rate": 24000, "chunks": []}, now=inp._claim_t + 0.5) is False   # rate-limited
+    assert inp._ingest({"rate": 24000, "chunks": [sound]}, now=inp._claim_t + 2.0) is False
+    while not inp._queue.empty():
+        inp._queue.get_nowait()
+    t = inp._claim_t + 2.0
+    assert inp._ingest({"rate": 16000, "chunks": [b64(b"\x30\x00" * 1600)]}, now=t) is True
+    assert abs(len(inp._queue.get_nowait()) - 4800) <= 200                        # 0.1 s @ 16k -> 24k

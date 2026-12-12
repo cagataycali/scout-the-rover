@@ -22,7 +22,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SOURCES = ["dashboard_server.py", "dashboard_replay.py", "personas.py"]
+SOURCES = ["dashboard_server.py", "dashboard_replay.py", "personas.py", "phone_channel.py"]
 REPO = "https://github.com/cagataycali/scout-the-rover/blob/main"
 sys.path.insert(0, str(ROOT / "scripts"))
 try:
@@ -37,6 +37,7 @@ GROUPS = [
     ("Agent (Ask / chat)", r"^/api/chat$|^/ws/(chat|voice)$"),
     ("Personas", r"^/api/personas.*"),
     ("Replay (datasets)", r"^/api/replay.*"),
+    ("Phone (SMS)", r"^/api/phone/.*|^/hooks/hologram/.*"),
     ("Auth (passkeys)", r"^/auth/.*"),
     ("Shell & trust", r"^/($|replay$|field-card$|trust$|ca$)"),
 ]

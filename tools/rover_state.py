@@ -11,7 +11,7 @@ from typing import Any, Dict
 
 from strands import tool
 
-from ._rover_common import error_result, sdk_get, sdk_post
+from ._rover_common import error_result, mark_speaker_busy, sdk_get, sdk_post, tts_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +60,15 @@ def rover_speak(text: str) -> Dict[str, Any]:
     """
     if not text or not text.strip():
         return error_result("text is required")
+    # the SDK synthesises first, then starts playback and returns: mark the window before
+    # (covers synthesis) and again after (covers playback) so voice mics ignore it
+    mark_speaker_busy(120, by="rover_speak")
     try:
         resp = sdk_post("/speak", json={"text": text}, timeout=120)
     except Exception as e:
+        mark_speaker_busy(0, by="rover_speak")
         return error_result(f"SDK unreachable: {e}")
+    mark_speaker_busy(tts_seconds(text) if resp.status_code < 400 else 0, by="rover_speak")
 
     if resp.status_code != 200:
         return error_result(f"/speak HTTP {resp.status_code}: {resp.text[:200]}")

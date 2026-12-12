@@ -101,6 +101,10 @@ RUN set -eux; ARCH="$(dpkg --print-architecture)"; case "$ARCH" in arm64) NARCH=
     pip install --no-cache-dir "mcp>=1.10"; \
     du -sh /usr/local/lib/node_modules /opt/tiny-mcp
 
+# OpenAI text models (SCOUT_MODEL_PROVIDER=openai → strands.models.openai, see model_provider.py).
+# Own layer, after the torch/lerobot install, so that layer stays cached.
+RUN pip install --no-cache-dir "openai>=1.68.0,<3.0.0"
+
 # --- App source --------------------------------------------------------------
 COPY . /app/
 

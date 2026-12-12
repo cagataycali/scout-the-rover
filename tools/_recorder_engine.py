@@ -282,7 +282,9 @@ def _telemetry_to_state_vec(d: Dict[str, Any]) -> np.ndarray:
         g("gps_signal"),                           # 6 gps.signal
         g("signal_level"),                         # 7 signal.level
         g("vibration"),                            # 8 vibration
-        g("lamp"),                                 # 9 lamp.state
+        # 9 lamp.state -- strictly 0/1: an older SDK build reported an ID here (1878344,
+        # 1878508) for whole episodes on 2026-09-17/10-01; anything but "on" counts as off.
+        1.0 if g("lamp") in (1, 1.0, True, "1", "on") else 0.0,
         # --- electrical extras ---
         g("voltage"),                              # 10
         g("current"),                              # 11

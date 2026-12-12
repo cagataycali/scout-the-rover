@@ -308,7 +308,7 @@ const TELEM_VIEW = [
   { k: "voltage",        label: "voltage", fmt: v => `${v.toFixed(1)}<small>V</small>` },
   { k: "current",        label: "current", fmt: v => `${Math.round(v)}<small>mA</small>` },
   { k: "orientation.deg",label: "heading", fmt: v => `${Math.round(v)}<small>°</small>` },
-  { k: "signal.level",   label: "signal",  fmt: v => `${Math.round(v)}<small>/4</small>` },
+  { k: "signal.level",   label: "signal",  fmt: v => `${Math.round(v)}<small>/5</small>` },
   { k: "gps.signal",     label: "gps",     fmt: v => v > 0 ? `fix <small>${Math.round(v)}</small>` : "no fix", warn: v => v <= 0 },
   { k: "linear.vel",     label: "lin.vel", fmt: v => v.toFixed(2) },
   { k: "angular.vel",    label: "ang.vel", fmt: v => v.toFixed(2) },
@@ -469,8 +469,26 @@ function highlightEventsByTime(t) {
     d.classList.toggle("active", on);
     if (on && !activeEl) activeEl = d;
   });
-  if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+  if (activeEl) scrollWithin(activeEl.parentElement, activeEl);
 }
+
+// Keep the active event visible by scrolling ONLY its list. scrollIntoView also scrolled the
+// page, which pushed the video off screen on phones as soon as an episode loaded.
+function scrollWithin(box, el) {
+  if (!box) return;
+  const top = el.offsetParent === box ? el.offsetTop : el.offsetTop - box.offsetTop, bottom = top + el.offsetHeight;
+  if (top < box.scrollTop) box.scrollTop = top - 4;
+  else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight + 4;
+}
+
+// header height → CSS var, so the sticky side rail sits right under the (sticky) top bar
+(function trackTopbar() {
+  const bar = document.querySelector(".topbar");
+  if (!bar) return;
+  const set = () => document.documentElement.style.setProperty("--rtop", bar.offsetHeight + "px");
+  set();
+  if (window.ResizeObserver) new ResizeObserver(set).observe(bar); else window.addEventListener("resize", set);
+})();
 
 // ── graph: linear/angular/speed over frames + reasoning markers ──
 function cssVar(name, fallback) {

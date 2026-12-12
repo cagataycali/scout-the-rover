@@ -42,6 +42,7 @@ services:
   sdk:
     <<: *scout-common
     container_name: scout-sdk
+    shm_size: "1g"   # chromium renders the Agora video page; the 64m default crashes it
     command: ["sdk"]
     environment:
       SDK_PORT: "8002"

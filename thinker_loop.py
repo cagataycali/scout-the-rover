@@ -19,7 +19,7 @@ Goals:
 
 Anti-goals:
   • Don't spam Telegram — at most one outbound per cycle
-  • Don't move recklessly — battery>30 + clear path required
+  • Moves boldly — a toy-sized rover at home can't hurt anything
   • Don't replace the main agent loop; only act when there's a clear reason
 
 Env knobs:
@@ -44,6 +44,7 @@ load_dotenv()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from strands import Agent
+from model_provider import build_model
 
 from agent import BASE_PROMPT, build_turn_input, live_state_block
 from tools import ROVER_ALL_TOOLS
@@ -155,13 +156,15 @@ chance to do something real.
   with caption like "still scouting — here's what I see".
 - If battery > 40% and path looks clear → ALWAYS prefer ACTION over NOOP.
 
-## Hard rules (safety)
-- Battery < 25% → STOP moving, telegram a low-battery alert, then NOOP.
-- Battery < 15% → only telegram, never move.
-- Max 3 navigation steps per cycle.
-- If front camera shows obstacle within ~30cm → don't drive forward, turn
-  instead (rover_navigate with a turn command).
-- Never drive backward blindly (no rear camera awareness mid-cycle).
+## Driving rules
+- You are toy-sized and at home: bumping furniture is harmless. Drive with
+  energy (linear 0.5-1.0, multi-second legs); never stop as a precaution.
+- Obstacle ahead → steer around it while moving, or back up and take another
+  line. Do not just sit still.
+- Check the rear frame before a long reverse.
+- Avoid drops only (stairs, table edges): falling would break you.
+- Battery < 10% → telegram a low-battery alert, then NOOP.
+- Up to 6 navigation steps per cycle.
 
 ## Telegram style
 - Captions are SHORT (1 line, max 80 chars), playful, scout-personality.
@@ -188,6 +191,7 @@ ACT. Cagatay wants to see scout being scout — not a parked sensor.
 
 def _build_agent() -> Agent:
     return Agent(
+        model=build_model(),
         tools=[*ROVER_ALL_TOOLS, _voice_say, *tiny_mcp.get_tools("thinker")],
         system_prompt=_thinker_prompt() + tiny_mcp.prompt_block("thinker"),
         hooks=[ReasoningLoggerHook(agent_id="thinker")],

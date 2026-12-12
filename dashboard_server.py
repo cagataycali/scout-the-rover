@@ -28,12 +28,13 @@ import json
 import os
 import queue
 import threading
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 import requests
-from dotenv import load_dotenv, dotenv_values, set_key
+from dotenv import load_dotenv, dotenv_values, set_key, unset_key
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
@@ -116,7 +117,7 @@ _TRUST_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
   .foot {{ margin-top:18px; font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10.5px; color:var(--muted); text-align:center; }}
 </style></head><body>
 <div class="card">
-  <div class="brand">{wordmark}<b>/scout</b></div>
+  <div class="brand">{wordmark}</div>
   <h1>trust this device</h1>
   <p class="sub">install the rover CA so the browser shows no certificate warning<br>
      <span class="mode">{mode}</span></p>
@@ -294,6 +295,15 @@ _agent_lock = threading.Lock()
 _agent = None
 _agent_busy = threading.Lock()  # only one agent turn at a time
 
+# 📱 Phone — SMS in/out through the rover's Hologram SIM (phone_channel.py).
+# POST /hooks/hologram/<HOLOGRAM_WEBHOOK_SECRET> is the Hologram Alert target: it sits
+# outside /api/ (the auth middleware only seals /api/*), authenticated by the path secret.
+try:
+    import phone_channel
+    phone_channel.mount(app, busy_lock=_agent_busy, auth_guard=_auth_guard_http)
+except Exception as _e:
+    print(f"⚠️  phone channel not mounted: {_e}", flush=True)
+
 
 def _build_agent():
     """Construct the scout agent (imports are deferred to keep boot fast)."""
@@ -352,7 +362,18 @@ class WSStreamHandler:
                     "id": tid,
                 })
 
-        # tool results (from user-role messages)
+        # the finished assistant message carries each tool call's complete input
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            for c in message.get("content", []):
+                if isinstance(c, dict) and "toolUse" in c:
+                    tu = c["toolUse"]
+                    self.q.put({
+                        "type": "tool", "status": "input",
+                        "id": tu.get("toolUseId", ""), "name": tu.get("name", ""),
+                        "input": _clip_json(tu.get("input")),
+                    })
+
+        # tool results (from user-role messages): status + a text excerpt + up to two photos
         if isinstance(message, dict) and message.get("role") == "user":
             for c in message.get("content", []):
                 if isinstance(c, dict) and "toolResult" in c:
@@ -361,7 +382,41 @@ class WSStreamHandler:
                         "type": "tool",
                         "status": tr.get("status", "done"),
                         "id": tr.get("toolUseId", ""),
+                        **_tool_result_payload(tr, with_images=True),
                     })
+
+
+def _clip_json(v: Any, limit: int = 1200) -> Any:
+    """Tool input for the browser: the dict itself when small, else a clipped JSON string."""
+    try:
+        s = json.dumps(v, default=str)
+    except Exception:
+        return str(v)[:limit]
+    return v if len(s) <= limit else s[:limit] + "…"
+
+
+def _tool_result_payload(tr: dict, with_images: bool) -> dict:
+    """Text excerpt + (optionally) up to two images of a Strands toolResult, browser-ready."""
+    texts, images, n_img = [], [], 0
+    for c in tr.get("content", []) or []:
+        if not isinstance(c, dict):
+            continue
+        if "text" in c:
+            texts.append(str(c["text"]))
+        elif "json" in c:
+            texts.append(json.dumps(c["json"], default=str))
+        elif "image" in c:
+            n_img += 1
+            im = c["image"] or {}
+            b = (im.get("source") or {}).get("bytes")
+            if with_images and len(images) < 2 and isinstance(b, (bytes, bytearray)) and len(b) < 700_000:
+                images.append(f"data:image/{im.get('format', 'jpeg')};base64,{base64.b64encode(b).decode()}")
+    out = {"result": "\n".join(texts)[:1500]}
+    if images:
+        out["images"] = images
+    if n_img:
+        out["n_images"] = n_img
+    return out
 
 
 def _run_turn_blocking(prompt: str, q: "queue.Queue[dict]") -> None:
@@ -413,6 +468,115 @@ def _run_turn_blocking(prompt: str, q: "queue.Queue[dict]") -> None:
         q.put({"type": "__END__"})
 
 
+def _history_items(messages: list, limit: int = 80) -> list:
+    """The dashboard agent's conversation, flattened for the chat pane: user/bot text plus one
+    item per tool call (input + result excerpt, no image bytes). The per-turn camera frames
+    build_turn_input() wraps around each prompt are stripped back to what was typed."""
+    items: list = []
+    tools: Dict[str, dict] = {}
+    for m in messages:
+        role = m.get("role")
+        texts = []
+        for c in m.get("content", []) or []:
+            if not isinstance(c, dict):
+                continue
+            if "text" in c:
+                texts.append(str(c["text"]))
+            elif "toolUse" in c and role == "assistant":
+                tu = c["toolUse"]
+                it = {"kind": "tool", "id": tu.get("toolUseId", ""), "name": tu.get("name", ""),
+                      "input": _clip_json(tu.get("input")), "status": "start"}
+                tools[it["id"]] = it
+                if texts:
+                    items.append({"kind": "bot", "text": "\n".join(texts).strip()})
+                    texts = []
+                items.append(it)
+            elif "toolResult" in c:
+                tr = c["toolResult"]
+                it = tools.get(tr.get("toolUseId", ""))
+                if it is not None:
+                    it["status"] = tr.get("status", "success")
+                    it.update(_tool_result_payload(tr, with_images=False))
+        text = "\n".join(texts).strip()
+        if not text:
+            continue
+        if role == "user":
+            if "[User]:" in text:
+                text = text.split("[User]:", 1)[1].strip()
+            elif text.startswith("[Live rover view"):
+                continue
+            items.append({"kind": "user", "text": text})
+        elif role == "assistant":
+            items.append({"kind": "bot", "text": text})
+    return items[-limit:]
+
+
+@app.get("/api/chat/history")
+async def api_chat_history(request: Request):
+    """What this dashboard's agent has said so far (shared by every open tab/device). Falls back
+    to the persistent turn log when the agent hasn't been built (fresh boot / config change)."""
+    _auth_guard_http(request)
+    a = _agent
+    if a is not None:
+        try:
+            return {"source": "agent", "items": _history_items(list(a.messages))}
+        except Exception as e:
+            print(f"⚠️ history: {e}", flush=True)
+    try:
+        import memory as _memory
+        turns = list(_memory.iter_turns())[-20:]
+    except Exception:
+        turns = []
+    items = []
+    for t in turns:
+        if t.get("prompt"):
+            items.append({"kind": "user", "text": t["prompt"], "ts": t.get("ts")})
+        if t.get("reply"):
+            items.append({"kind": "bot", "text": t["reply"], "ts": t.get("ts")})
+    return {"source": "memory", "items": items}
+
+
+_ACTIVITY_DB = ROOT / ".memory" / "mem.db"
+
+
+def _activity_rows(after: int, limit: int, days: int) -> list:
+    import re
+    import sqlite3
+    if not _ACTIVITY_DB.exists():
+        return []
+    con = sqlite3.connect(f"file:{_ACTIVITY_DB}?mode=ro", uri=True, timeout=2)
+    try:
+        rows = con.execute(
+            "SELECT id, source, text, importance, created_at FROM voice_bridge "
+            "WHERE id > ? AND created_at > datetime('now', ?) ORDER BY id DESC LIMIT ?",
+            (after, f"-{days} days", limit)).fetchall()
+    finally:
+        con.close()
+    out = []
+    for rid, source, text, importance, created in rows:
+        m = re.match(r"\s*\**\s*ACTION:\**\s*(.*?)\s*\|\s*\**WHY:\**\s*(.*)", text or "", re.S)
+        out.append({
+            "id": rid, "source": source, "importance": importance,
+            "ts": (str(created).replace(" ", "T") + "Z") if created else None,   # SQLite CURRENT_TIMESTAMP is UTC
+            "action": m.group(1) if m else None, "why": m.group(2) if m else None,
+            "text": None if m else (text or "")[:600],
+        })
+    return out
+
+
+@app.get("/api/activity")
+async def api_activity(request: Request, after: int = 0, limit: int = 40, days: int = 7):
+    """What the other personas have been doing (thinker ACTION/WHY lines, Telegram messages, …)
+    from the shared voice_bridge log in .memory/mem.db. Newest first; ?after=<id> for only-new."""
+    _auth_guard_http(request)
+    limit = max(1, min(200, int(limit)))
+    days = max(1, min(90, int(days)))
+    try:
+        return {"items": await asyncio.to_thread(_activity_rows, int(after), limit, days), "days": days}
+    except Exception as e:
+        return JSONResponse({"items": [], "error": str(e)[:200]}, status_code=200)
+
+
 # Active system prompt override (set via dashboard). None → use agent.BASE_PROMPT
 _active_prompt_override: Optional[str] = None
 
@@ -431,6 +595,30 @@ async def ws_chat(ws: WebSocket):
             await ws.send_text(json.dumps({"type": "error", "error": "auth required"}))
             await ws.close(code=4401)
             return
+    # Agent turns run as tasks so this loop keeps reading: joystick frames and STOP are handled
+    # while scout is mid-turn (before, a turn blocked them until it finished).
+    send_lock = asyncio.Lock()
+
+    async def send(obj: dict) -> None:
+        async with send_lock:
+            await ws.send_text(json.dumps(obj))
+
+    async def chat_turn(prompt: str) -> None:
+        q: "queue.Queue[dict]" = queue.Queue()
+        threading.Thread(target=_run_turn_blocking, args=(prompt, q), daemon=True).start()
+        alive = True
+        while True:
+            ev = await asyncio.to_thread(q.get)
+            if ev.get("type") == "__END__":
+                break
+            if alive:
+                try:
+                    await send(ev)
+                except Exception:
+                    alive = False          # browser left; let the turn finish quietly
+
+    drive = _ManualDrive()
+    turns: set = set()
     try:
         while True:
             raw = await ws.receive_text()
@@ -445,41 +633,38 @@ async def ws_chat(ws: WebSocket):
                 prompt = (msg.get("text") or "").strip()
                 if not prompt:
                     continue
-                q: "queue.Queue[dict]" = queue.Queue()
-                # run agent turn in a thread
-                threading.Thread(
-                    target=_run_turn_blocking, args=(prompt, q), daemon=True
-                ).start()
-                # drain queue → ws
-                while True:
-                    ev = await asyncio.to_thread(q.get)
-                    if ev.get("type") == "__END__":
-                        break
-                    await ws.send_text(json.dumps(ev))
+                t = asyncio.create_task(chat_turn(prompt))
+                turns.add(t)
+                t.add_done_callback(turns.discard)
 
             elif mtype == "control":
-                # direct manual drive (bypasses agent)
-                await _sdk_control(
-                    float(msg.get("linear", 0)),
-                    float(msg.get("angular", 0)),
-                    float(msg.get("duration", 0.5)),
-                )
-                await ws.send_text(json.dumps({"type": "control_ack"}))
+                # direct manual drive (bypasses agent): the newest command replaces the last one
+                drive.set(float(msg.get("linear", 0)), float(msg.get("angular", 0)),
+                          float(msg.get("duration", 0.3)))
 
             elif mtype == "stop":
-                await _sdk_control(0, 0, 0.1)
-                await ws.send_text(json.dumps({"type": "control_ack", "stop": True}))
+                # the owner let go of the stick/keys: end the manual drive now
+                await drive.stop()
+                await send({"type": "control_ack", "stop": True})
+
+            elif mtype == "estop":
+                # the red STOP button / Space: stop now AND hold every agent's motion for 5 s
+                await drive.stop()
+                held = await asyncio.to_thread(_hold_agents, 5.0, _ws_actor(ws))
+                await send({"type": "control_ack", "stop": True, "estop": True, "agents_held_s": held})
 
             elif mtype == "ping":
-                await ws.send_text(json.dumps({"type": "pong", "t": time.time()}))
+                await send({"type": "pong", "t": time.time()})
 
     except WebSocketDisconnect:
         pass
     except Exception as e:
         try:
-            await ws.send_text(json.dumps({"type": "error", "error": str(e)}))
+            await send({"type": "error", "error": str(e)})
         except Exception:
             pass
+    finally:
+        drive.close()
 
 
 # SDK proxy helpers + endpoints (camera, telemetry, control, speak)
@@ -502,6 +687,89 @@ def _sdk_post(path: str, payload: dict) -> dict:
 # default -1. INDEPENDENT from the agent tools' ROVER_TURN_SIGN because the two
 # control paths were observed to behave differently. Override via DASH_TURN_SIGN.
 TURN_SIGN = float(os.getenv("DASH_TURN_SIGN", "-1"))
+
+
+class _ManualDrive:
+    """Joystick/WASD driver for one browser connection. The newest command wins and is streamed to
+    the SDK at 10 Hz; it expires (dead-man) ~0.45 s after the browser stops repeating it, so a
+    released key, a closed tab or a dropped network stops the rover. Before, every frame was
+    played out in full, one after another: commands queued up and the rover kept driving for
+    seconds after release, with STOP waiting at the back of the line."""
+
+    TICK = 0.1
+
+    def __init__(self):
+        self.cmd = (0.0, 0.0)
+        self.until = 0.0
+        self.task: Optional[asyncio.Task] = None
+        self.moving = False
+
+    def set(self, linear: float, angular: float, duration: float) -> None:
+        lin = max(-1.0, min(1.0, linear))
+        ang = max(-1.0, min(1.0, angular)) * TURN_SIGN
+        self.cmd = (lin, ang)
+        self.until = time.time() + max(0.1, min(duration, 0.3)) + 0.15   # + network jitter grace
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(self._run())
+
+    async def _post(self, lin: float, ang: float) -> None:
+        await asyncio.to_thread(_sdk_post, "/control", {"command": {"linear": lin, "angular": ang}})
+
+    async def _run(self) -> None:
+        try:
+            while time.time() < self.until and self.cmd != (0.0, 0.0):
+                await self._post(*self.cmd)
+                self.moving = True
+                await asyncio.sleep(self.TICK)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"⚠️ manual drive: {e}", flush=True)
+        finally:
+            if self.moving:
+                self.moving = False
+                try:
+                    await self._post(0.0, 0.0)
+                except Exception:
+                    pass
+
+    async def stop(self) -> None:
+        self.until, self.cmd = 0.0, (0.0, 0.0)
+        if self.task and not self.task.done():
+            self.task.cancel()
+        self.moving = False
+        try:
+            await self._post(0.0, 0.0)
+        except Exception as e:
+            print(f"⚠️ stop: {e}", flush=True)
+
+    def close(self) -> None:
+        self.until = 0.0
+        if self.task and not self.task.done():
+            self.task.cancel()
+        if self.moving:
+            self.moving = False
+            asyncio.get_event_loop().create_task(self._post(0.0, 0.0))
+
+
+def _hold_agents(seconds: float, actor: str) -> float:
+    """Owner STOP: hold every agent's motion tools (all personas share the flag file)."""
+    try:
+        from tools import _rover_common
+        return round(_rover_common.estop(seconds, actor) - time.time(), 1)
+    except Exception as e:
+        print(f"⚠️ estop: {e}", flush=True)
+        return 0.0
+
+
+def _ws_actor(ws: WebSocket) -> str:
+    try:
+        if _AUTH_OK and scout_auth and scout_auth.AUTH_ENABLED:
+            who = scout_auth.require_ws_auth(ws) or {}
+            return str(who.get("name") or who.get("sub") or "dashboard")[:64]
+    except Exception:
+        pass
+    return "dashboard"
 
 
 async def _sdk_control(linear: float, angular: float, duration: float):
@@ -580,6 +848,197 @@ async def api_frame(view: str, request: Request):
         return JSONResponse({"error": str(e)}, status_code=502)
 
 
+# 📷 Live camera stream: WS /ws/cam pushes JPEG frames from the MediaHub (which already drains
+# both cameras for the recorder/YOLO), resized for the viewer, plus YOLO boxes and telemetry.
+# One shared fetch/encode cache serves every open tab, so viewers add no load on the SDK.
+MEDIA_HUB_URL = os.getenv("MEDIA_HUB_URL", "http://media:8090").rstrip("/")
+
+
+class _CamFeed:
+    FRESH = 0.06          # re-fetch a camera from the hub at most every 60 ms
+
+    def __init__(self):
+        self._locks = {v: threading.Lock() for v in ("front", "rear")}
+        self._st: Dict[str, dict] = {}
+        self._sdk_seq = 0
+
+    def _fetch(self, view: str) -> Optional[tuple]:
+        """(seq, jpeg bytes, capture ts) — MediaHub first, the SDK as a fallback."""
+        try:
+            r = requests.get(f"{MEDIA_HUB_URL}/latest/{view}", timeout=1.5)
+            if r.status_code == 200:
+                d = r.json()
+                if d.get("payload"):
+                    return d["seq"], base64.b64decode(d["payload"]), float(d.get("ts") or time.time())
+        except Exception:
+            pass
+        try:
+            d = _sdk_get(f"/v2/{view}")
+            b64 = d.get(f"{view}_frame")
+            if b64:
+                self._sdk_seq += 1
+                return -self._sdk_seq, base64.b64decode(b64), time.time()
+        except Exception:
+            pass
+        return None
+
+    def get(self, view: str, width: int) -> Optional[dict]:
+        """Newest frame of `view` at <= width px: {seq, jpeg, still_ms, size}. Thread-safe."""
+        import zlib
+        with self._locks[view]:
+            st = self._st.setdefault(view, {"fetched": 0.0, "seq": None, "crc": None, "changed": time.time(), "enc": {}})
+            now = time.time()
+            if now - st["fetched"] > self.FRESH:
+                st["fetched"] = now
+                got = self._fetch(view)
+                if got:
+                    seq, raw, ts = got
+                    if seq != st["seq"]:
+                        crc = zlib.crc32(raw)
+                        if crc != st["crc"]:          # sensor noise makes every live frame unique;
+                            st["changed"] = now       # identical bytes mean the feed is frozen
+                        st.update(seq=seq, raw=raw, crc=crc, ts=ts, enc={})
+                        try:
+                            from PIL import Image
+                            import io
+                            st["size"] = Image.open(io.BytesIO(raw)).size
+                        except Exception:
+                            st["size"] = None
+            if st["seq"] is None:
+                return None
+            w = int(width)
+            if w not in st["enc"]:
+                st["enc"][w] = self._encode(st["raw"], st.get("size"), w)
+            return {"seq": st["seq"], "jpeg": st["enc"][w], "size": st.get("size"),
+                    "still_ms": int((time.time() - st["changed"]) * 1000)}
+
+    @staticmethod
+    def _encode(raw: bytes, size, width: int) -> bytes:
+        if not size or size[0] <= width:
+            return raw
+        try:
+            from PIL import Image
+            import io
+            im = Image.open(io.BytesIO(raw))
+            im.draft("RGB", (width, width))
+            im = im.convert("RGB")
+            h = round(size[1] * width / size[0])
+            out = io.BytesIO()
+            im.resize((width, h), Image.BILINEAR).save(out, "JPEG", quality=72)
+            return out.getvalue()
+        except Exception:
+            return raw
+
+    def size(self, view: str):
+        return (self._st.get(view) or {}).get("size")
+
+
+_CAM = _CamFeed()
+
+
+def _hub_latest_json(stream: str) -> Optional[dict]:
+    try:
+        r = requests.get(f"{MEDIA_HUB_URL}/latest/{stream}", timeout=1.5)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+
+@app.websocket("/ws/cam")
+async def ws_cam(ws: WebSocket):
+    """Binary frames: [u8 view (0 front, 1 rear)][u32 ms since the picture last changed][JPEG].
+    Text frames: {"type": "dets"} YOLO boxes (normalized 0..1) and {"type": "tele"} telemetry.
+    The browser sends {"type": "cfg", big, w_big, w_pip, fps, dets} whenever its layout changes."""
+    import struct
+    await ws.accept()
+    if _AUTH_OK and scout_auth and scout_auth.AUTH_ENABLED:
+        if scout_auth.require_ws_auth(ws) is None:
+            await ws.close(code=4401)
+            return
+    cfg = {"big": "front", "w_big": 960, "w_pip": 400, "fps": 8, "dets": True, "pip": True}
+    stop = asyncio.Event()
+
+    async def reader():
+        try:
+            while True:
+                m = json.loads(await ws.receive_text())
+                if m.get("type") == "cfg":
+                    if m.get("big") in ("front", "rear"):
+                        cfg["big"] = m["big"]
+                    for k, lo, hi in (("w_big", 240, 1920), ("w_pip", 160, 960), ("fps", 1, 12)):
+                        if isinstance(m.get(k), (int, float)):
+                            cfg[k] = int(max(lo, min(hi, m[k])))
+                    for k in ("dets", "pip"):
+                        if k in m:
+                            cfg[k] = bool(m[k])
+        except Exception:
+            pass
+        stop.set()
+
+    rtask = asyncio.create_task(reader())
+    sent = {"front": None, "rear": None}
+    last_det, last_tele, tick = None, 0.0, 0
+    try:
+        while not stop.is_set():
+            t0 = time.time()
+            big = cfg["big"]
+            pip = "rear" if big == "front" else "front"
+            plan = [(big, cfg["w_big"])]
+            if cfg["pip"] and tick % 2 == 0:            # the picture-in-picture runs at half rate
+                plan.append((pip, cfg["w_pip"]))
+            for view, width in plan:
+                fr = await asyncio.to_thread(_CAM.get, view, width)
+                if fr and fr["seq"] != sent[view]:
+                    sent[view] = fr["seq"]
+                    hdr = struct.pack("!BI", 0 if view == "front" else 1, min(fr["still_ms"], 0xFFFFFFFF))
+                    await ws.send_bytes(hdr + fr["jpeg"])
+            if cfg["dets"] and tick % 2 == 1:
+                d = await asyncio.to_thread(_hub_latest_json, "detections")
+                p = (d or {}).get("payload") or {}
+                if p and p.get("ts") != last_det:
+                    last_det = p.get("ts")
+                    sz = _CAM.size(p.get("cam") or "front")
+                    if sz:
+                        W, H = sz
+                        await ws.send_text(json.dumps({
+                            "type": "dets", "cam": p.get("cam") or "front",
+                            "age_ms": int((time.time() - float(p.get("ts") or 0)) * 1000),
+                            "dets": [{"cls": x.get("cls"), "conf": x.get("conf"),
+                                      "box": [round(x["xyxy"][0] / W, 4), round(x["xyxy"][1] / H, 4),
+                                              round(x["xyxy"][2] / W, 4), round(x["xyxy"][3] / H, 4)]}
+                                     for x in (p.get("dets") or []) if len(x.get("xyxy") or []) == 4],
+                        }))
+            if time.time() - last_tele > 0.5:
+                last_tele = time.time()
+                d = await asyncio.to_thread(_hub_latest_json, "data")
+                p = (d or {}).get("payload")
+                if isinstance(p, dict):
+                    tele = {k: v for k, v in p.items() if not isinstance(v, list)}
+                    # measured wheel speed (latest burst sample [fl, fr, rl, rr, ts]): is the rover moving?
+                    rp = [r for r in (p.get("rpms") or []) if isinstance(r, list) and len(r) >= 4]
+                    tele["rpm_max"] = max((abs(float(x)) for r in rp[-3:] for x in r[:4]), default=0.0)
+                    try:
+                        from tools import _rover_common
+                        tele["estop_s"] = round(_rover_common.estop_remaining(), 1)
+                    except Exception:
+                        pass
+                    await ws.send_text(json.dumps({"type": "tele", "data": tele}))
+            tick += 1
+            await asyncio.sleep(max(0.0, 1.0 / cfg["fps"] - (time.time() - t0)))
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    except Exception as e:
+        print(f"⚠️ /ws/cam: {e}", flush=True)
+    finally:
+        rtask.cancel()
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
 @app.get("/api/screenshot")
 async def api_screenshot(request: Request, views: str = "front,rear,map"):
     _auth_guard_http(request)
@@ -641,14 +1100,18 @@ def _mask(k: str, v: str) -> str:
 async def api_config(request: Request):
     _auth_guard_http(request)
     import agent as scout_agent
+    import model_provider
     env = dotenv_values(ENV_FILE) if ENV_FILE.exists() else {}
     masked = {k: _mask(k, v or "") for k, v in env.items()}
     return {
         "system_prompt": _active_prompt_override or scout_agent.BASE_PROMPT,
         "is_default_prompt": _active_prompt_override is None,
-        "model_id": os.getenv("STRANDS_MODEL_ID", ""),
+        "model_provider": model_provider.provider(),
+        "model_id": model_provider.model_id(),
+        "reasoning_effort": os.getenv("OPENAI_REASONING_EFFORT", ""),
         "voice_provider": os.getenv("VOICE_PROVIDER", "openai"),
         "voice_name": os.getenv("VOICE_NAME", ""),
+        "voice_model": os.getenv("VOICE_MODEL", ""),
         "env": masked,
         "rover_sdk_url": _resolve_sdk_url(),
     }
@@ -669,9 +1132,12 @@ async def api_config_update(request: Request):
         _active_prompt_override = None
 
     if body.get("model_id"):
-        os.environ["STRANDS_MODEL_ID"] = body["model_id"]
+        # The model field drives whichever provider is active (STRANDS_MODEL_ID or OPENAI_MODEL_ID).
+        import model_provider
+        key = model_provider.model_id_env()
+        os.environ[key] = body["model_id"]
         if ENV_FILE.exists():
-            set_key(str(ENV_FILE), "STRANDS_MODEL_ID", body["model_id"])
+            set_key(str(ENV_FILE), key, body["model_id"])
 
     # env var updates (only persist non-empty, non-masked values)
     for k, v in (body.get("env") or {}).items():
@@ -701,8 +1167,102 @@ async def api_config_update(request: Request):
         if ENV_FILE.exists():
             set_key(str(ENV_FILE), "VOICE_NAME", body["voice_name"])
 
+    # optional settings where an empty value means "use the default" (remove the override)
+    for field, key in (("reasoning_effort", "OPENAI_REASONING_EFFORT"), ("voice_model", "VOICE_MODEL")):
+        if field in body:
+            val = str(body.get(field) or "").strip()
+            if val:
+                os.environ[key] = val
+                if ENV_FILE.exists():
+                    set_key(str(ENV_FILE), key, val)
+            else:
+                os.environ.pop(key, None)
+                if ENV_FILE.exists() and key in (dotenv_values(ENV_FILE) or {}):
+                    unset_key(str(ENV_FILE), key)
+
     reset_agent()  # next turn rebuilds with new config
     return {"ok": True}
+
+
+# Model list for the ⚙️ Agent tab — read live from the provider so it only offers real models.
+_MODELS_CACHE: Dict[str, Any] = {"at": 0.0, "data": None}
+_DATED = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+
+
+def _openai_models() -> Dict[str, list]:
+    key = os.getenv("OPENAI_API_KEY", "")
+    if not key:
+        return {"text": [], "voice": []}
+    r = requests.get("https://api.openai.com/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=8)
+    r.raise_for_status()
+    ids = [m.get("id", "") for m in r.json().get("data", [])]
+    skip = ("audio", "tts", "transcribe", "image", "search", "embedding", "moderation", "realtime",
+            "codex", "healthcare", "instruct", "dall-e", "whisper", "babbage", "davinci", "sora")
+    text = [i for i in ids if (i.startswith("gpt-") or re.match(r"^o\d", i))
+            and not _DATED.search(i) and not any(x in i for x in skip)]
+    voice = [i for i in ids if "realtime" in i and not _DATED.search(i)
+             and not any(x in i for x in ("preview", "whisper", "translate", "transcribe"))]
+
+    def ver(i: str):   # newest family first: gpt-6.2-sol > gpt-6.1-* > gpt-5.5 > … > o3
+        m = re.match(r"^(?:gpt-|o)(\d+)(?:\.(\d+))?", i)
+        return (-(int(m.group(1)) if i.startswith("gpt-") else 0), -int(m.group(2) or 0), i) if m else (1, 0, i)
+    def vver(i: str):  # gpt-realtime-2.1 > gpt-realtime-2.1-mini > gpt-realtime-2 > gpt-realtime-1.5 > gpt-realtime
+        m = re.search(r"realtime-(\d+(?:\.\d+)?)", i)
+        return (-(float(m.group(1)) if m else 1.0), "mini" in i, i)
+    return {"text": sorted(set(text), key=ver), "voice": sorted(set(voice), key=vver)}
+
+
+@app.get("/api/models")
+async def api_models(request: Request):
+    _auth_guard_http(request)
+    import model_provider
+    prov = model_provider.provider()
+    data = _MODELS_CACHE["data"] if time.time() - _MODELS_CACHE["at"] < 600 else None
+    err = None
+    if data is None:
+        try:
+            data = await asyncio.to_thread(_openai_models) if prov == "openai" or os.getenv("OPENAI_API_KEY") else {"text": [], "voice": []}
+            _MODELS_CACHE.update(at=time.time(), data=data)
+        except Exception as e:
+            data, err = {"text": [], "voice": []}, f"could not list models: {e}"[:200]
+    text = data["text"] if prov == "openai" else []
+    return {"provider": prov, "current": model_provider.model_id(), "text_models": text,
+            "voice_models": data["voice"], "voice_current": os.getenv("VOICE_MODEL", ""),
+            "reasoning_effort": os.getenv("OPENAI_REASONING_EFFORT", ""), "error": err}
+
+
+# Device tokens (⚙️ Access) — mint / list / revoke. Only a passkey session may do this, so a
+# leaked device token can't mint more tokens or revoke the owner's other devices.
+def _passkey_guard(request: Request) -> Dict[str, Any]:
+    if not _AUTH_OK or not scout_auth:
+        raise HTTPException(503, "auth unavailable")
+    claims = scout_auth.require_auth(request)
+    if not scout_auth.is_passkey_session(claims):
+        raise HTTPException(403, "sign in with a passkey to manage device tokens")
+    return claims
+
+
+@app.get("/api/auth/tokens")
+async def api_tokens(request: Request):
+    _auth_guard_http(request)
+    claims = scout_auth.require_auth(request) if (_AUTH_OK and scout_auth) else {}
+    can = bool(_AUTH_OK and scout_auth and scout_auth.is_passkey_session(claims))
+    return {"can_manage": can, "tokens": scout_auth.list_service_tokens() if can else []}
+
+
+@app.post("/api/auth/tokens")
+async def api_tokens_mint(request: Request):
+    claims = _passkey_guard(request)
+    body = await request.json()
+    return scout_auth.mint_service_token(body.get("name", ""), float(body.get("days") or 365),
+                                         created_by=claims.get("name") or claims.get("sub") or "")
+
+
+@app.post("/api/auth/tokens/revoke")
+async def api_tokens_revoke(request: Request):
+    _passkey_guard(request)
+    body = await request.json()
+    return scout_auth.revoke_service_token(str(body.get("jti", "")))
 
 
 @app.get("/api/health")
@@ -807,9 +1367,13 @@ async def ws_voice(ws: WebSocket):
 
     class _BrowserOutput:
         async def start(self, agent):
+            # voice_meta doubles as "session ready": the browser holds its mic until it arrives,
+            # then resamples to in_rate (OpenAI Realtime wants 24 kHz, Nova/Gemini 16 kHz).
             from voice_agent import _audio_cfg
             self._rate = _audio_cfg(agent.model, "output")["sample_rate"]
-            await ws.send_text(json.dumps({"type": "voice_meta", "rate": self._rate}))
+            in_rate = _audio_cfg(agent.model, "input")["sample_rate"]
+            await ws.send_text(json.dumps({"type": "voice_meta", "rate": self._rate,
+                                           "in_rate": in_rate, "provider": provider}))
         async def stop(self):
             pass
         async def __call__(self, event):
@@ -820,6 +1384,20 @@ async def ws_voice(ws: WebSocket):
                 }))
             elif kind == bidi.EVENTS.BARGE_IN:         # user spoke over the model: flush playback
                 await ws.send_text(json.dumps({"type": "barge_in"}))
+            elif kind == bidi.EVENTS.RESPONSE_START:   # a new reply: the browser plays again
+                await ws.send_text(json.dumps({"type": "response_start"}))
+            elif kind in (bidi.EVENTS.TRANSCRIPT_DELTA, bidi.EVENTS.TRANSCRIPT_STOP):
+                final = kind == bidi.EVENTS.TRANSCRIPT_STOP
+                await ws.send_text(json.dumps({
+                    "type": "transcript", "role": event.get("role", "user"),
+                    "id": event.get("content_id", ""), "final": final,
+                    "text": event.get("transcript" if final else "delta", "") or "",
+                }))
+            elif isinstance(event, dict) and event.get("type") == "tool_use_stream":
+                tu = event.get("current_tool_use") or {}
+                if tu.get("name"):
+                    await ws.send_text(json.dumps({"type": "tool", "status": "start",
+                                                   "name": tu["name"], "id": tu.get("toolUseId", "")}))
 
     agent, _ = build_voice_agent(provider, voice, audio="laptop")
     bin_, bout = _BrowserInput(), _BrowserOutput()
@@ -847,8 +1425,14 @@ async def ws_voice(ws: WebSocket):
         runner = asyncio.create_task(
             agent.run(inputs=[bin_], outputs=[bout])
         )
-        await stop_evt.wait()
+        stopper = asyncio.create_task(stop_evt.wait())
+        # Whichever ends first: the browser hangs up, or the session dies (bad key, model
+        # refused, network). Before, a dead session left the browser "listening" forever.
+        await asyncio.wait({runner, stopper}, return_when=asyncio.FIRST_COMPLETED)
+        if runner.done() and not runner.cancelled() and runner.exception() is not None:
+            await ws.send_text(json.dumps({"type": "error", "error": f"voice session ended: {runner.exception()}"}))
         runner.cancel()
+        stopper.cancel()
     except Exception as e:
         try:
             await ws.send_text(json.dumps({"type": "error", "error": str(e)}))

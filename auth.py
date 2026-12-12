@@ -260,12 +260,78 @@ def issue_token(subject: str, name: str = "", ttl: Optional[int] = None) -> str:
 
 
 def verify_token(token: str) -> Dict[str, Any]:
+    store = _load()
     try:
-        return jwt.decode(token, _jwt_secret(), algorithms=["HS256"])
+        claims = jwt.decode(token, store["jwt_secret"], algorithms=["HS256"])
     except jwt.ExpiredSignatureError:
         raise HTTPException(401, "session expired")
     except Exception:
         raise HTTPException(401, "invalid session")
+    jti = claims.get("jti")
+    if jti:   # a device token minted from the dashboard: must still be on the list, not revoked
+        rec = next((t for t in store.get("service_tokens", []) if t.get("jti") == jti), None)
+        if not rec or rec.get("revoked_at"):
+            raise HTTPException(401, "token revoked")
+        _LAST_USED[jti] = time.time()
+    return claims
+
+
+# ── Device (service) tokens ─────────────────────────────────────────────────
+# Long-lived tokens for things without a passkey (the iOS app, scripts, a teammate's
+# laptop). Minted and revoked from the dashboard ⚙️ → Access by a passkey session only.
+# Each carries a jti recorded in the auth store; verify_token() refuses revoked ones.
+# Older tokens minted without a jti stay valid until they expire (revoke those by
+# rotating jwt_secret). Last-used times are kept in memory only.
+_LAST_USED: Dict[str, float] = {}
+
+
+def is_passkey_session(claims: Dict[str, Any]) -> bool:
+    """True for a session issued by a passkey login (sub = an enrolled credential id)."""
+    if not AUTH_ENABLED:
+        return True
+    sub = (claims or {}).get("sub")
+    return bool(sub) and not claims.get("jti") and any(c["id"] == sub for c in _load().get("credentials", []))
+
+
+def mint_service_token(name: str, days: float, created_by: str = "") -> Dict[str, Any]:
+    name = (name or "device").strip()[:64] or "device"
+    days = max(1 / 24, min(float(days), 3650.0))
+    now = int(time.time())
+    jti = secrets.token_urlsafe(9)
+    exp = now + int(days * 86400)
+    token = jwt.encode({"sub": f"device:{name}", "name": name, "iat": now, "exp": exp, "jti": jti, "svc": True},
+                       _jwt_secret(), algorithm="HS256")
+    with _lock:
+        store = json.loads(AUTH_STORE.read_text()) if AUTH_STORE.exists() else _default_store()
+        toks = [t for t in store.get("service_tokens", [])
+                if not (t.get("revoked_at") or t.get("exp", 0) < now - 30 * 86400)]   # prune old/revoked
+        toks.append({"jti": jti, "name": name, "created": now, "exp": exp, "by": str(created_by)[:64]})
+        store["service_tokens"] = toks
+        _save(store)
+    return {"token": token, "jti": jti, "name": name, "exp": exp}
+
+
+def list_service_tokens() -> List[Dict[str, Any]]:
+    now = time.time()
+    out = []
+    for t in _load().get("service_tokens", []):
+        if t.get("revoked_at"):
+            continue
+        out.append({**{k: t.get(k) for k in ("jti", "name", "created", "exp", "by")},
+                    "expired": t.get("exp", 0) < now, "last_used": _LAST_USED.get(t.get("jti"))})
+    return sorted(out, key=lambda t: -(t.get("created") or 0))
+
+
+def revoke_service_token(jti: str) -> Dict[str, Any]:
+    with _lock:
+        store = json.loads(AUTH_STORE.read_text()) if AUTH_STORE.exists() else _default_store()
+        rec = next((t for t in store.get("service_tokens", []) if t.get("jti") == jti), None)
+        if not rec:
+            raise HTTPException(404, "token not found")
+        rec["revoked_at"] = int(time.time())
+        _save(store)
+    _LAST_USED.pop(jti, None)
+    return {"ok": True, "revoked": jti, "name": rec.get("name")}
 
 
 def _extract_token(request: Request) -> Optional[str]:

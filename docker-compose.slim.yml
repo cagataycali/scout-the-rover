@@ -32,7 +32,9 @@ services:
   # ---- Earth Rovers SDK: camera/telemetry server ----------------------------
   sdk:
     <<: *scout-slim
+    init: true                      # tini as PID 1: reaps Chromium's orphans (they piled up as zombies)
     container_name: scout-slim-sdk
+    shm_size: "1g"   # chromium renders the Agora video page; the 64m default crashes it
     command: ["sdk"]
     environment:
       SCOUT_ENABLE_COSMOS: "0"

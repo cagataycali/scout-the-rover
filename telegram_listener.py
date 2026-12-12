@@ -34,6 +34,7 @@ from dotenv import load_dotenv
 load_dotenv(override=True)
 
 from strands import Agent
+from model_provider import build_model
 
 from agent import (
     BASE_PROMPT,
@@ -87,6 +88,7 @@ Telegram-specific behavior:
 
 def build_agent_for_chat(chat_id: str, username: str) -> Agent:
     return Agent(
+        model=build_model(),
         tools=[*ROVER_ALL_TOOLS, *tiny_mcp.get_tools("telegram")],
         system_prompt=_telegram_prompt(chat_id, username) + tiny_mcp.prompt_block("telegram"),
         hooks=[ReasoningLoggerHook(agent_id="telegram")],

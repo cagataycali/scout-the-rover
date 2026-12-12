@@ -121,6 +121,7 @@ def snapshot(actor: str = "dashboard") -> Dict[str, Any]:
             "kind": "container", **meta, "state": st, "on": st in ("running", "starting"),
             "last_error": r.get("last_error") or r.get("error"),
             "started_at": r.get("started_at"), "exit_code": r.get("exit_code"),
+            "finished_at": r.get("finished_at"),
         }
     flags = persona_flags.all_flags()
     out["flags_source"] = flags.get("_source")

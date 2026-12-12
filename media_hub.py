@@ -56,6 +56,18 @@ MIC_INTERVAL = float(os.getenv("MEDIA_HUB_MIC_INTERVAL", "0.1"))
 DATA_INTERVAL = float(os.getenv("MEDIA_HUB_DATA_INTERVAL", "0.1"))
 ENABLE_REAR = os.getenv("MEDIA_HUB_REAR", "1") in ("1", "true", "True")
 MIC_RATE = int(os.getenv("MEDIA_HUB_MIC_RATE", "16000"))
+# Short-term memory for rover_watch ("what just happened"): the newest N seconds
+# of front/rear frames (thinned to these rates) and mic audio, in RAM only.
+# The browser mic has ONE buffer that empties on read. When the voice agent runs it
+# drains it and shares its echo-cancelled audio here (POST /publish/mic, meta.src="voice");
+# the hub then stops draining so the two never split the audio between them.
+MIC_YIELD_S = 2.0
+MIC_RESTART_S = float(os.getenv("MEDIA_HUB_MIC_RESTART_S", "5"))   # no audio this long -> start capture again
+WATCH_SECONDS = float(os.getenv("MEDIA_HUB_WATCH_SECONDS", "30"))
+WATCH_FPS = {"front": float(os.getenv("MEDIA_HUB_WATCH_FRONT_FPS", "4")),
+             "rear": float(os.getenv("MEDIA_HUB_WATCH_REAR_FPS", "2")),
+             "mic": 0.0,
+             "data": 0.0}           # telemetry: rover_watch finds Scout's last move in it
 
 
 @dataclass
@@ -68,11 +80,49 @@ class Sample:
     meta: Dict[str, Any] = field(default_factory=dict)
 
 
+class _History:
+    """The newest `seconds` of one stream, thinned to at most `fps` (0 = keep all).
+
+    RAM only, never written to disk: rover_watch freezes a window of it when a
+    question is asked. Windows are cut relative to the wall clock, so a stream
+    that stopped (rover asleep) yields nothing rather than stale footage."""
+
+    def __init__(self, seconds: float, fps: float = 0.0) -> None:
+        self.seconds = seconds
+        self.gap = 1.0 / fps if fps > 0 else 0.0
+        self.items: Deque[Sample] = deque()
+        self.lock = threading.Lock()
+        self._due = float("-inf")             # next keep time, on a fixed 1/fps grid
+
+    def add(self, s: Sample) -> None:
+        with self.lock:
+            if self.gap:
+                if s.ts < self._due - 0.02:   # 20 ms slack for capture jitter
+                    return
+                nxt = self._due + self.gap
+                self._due = nxt if nxt > s.ts else s.ts + self.gap
+            self.items.append(s)
+            cut = s.ts - self.seconds
+            while self.items and self.items[0].ts < cut:
+                self.items.popleft()
+
+    def window(self, seconds: float, now: Optional[float] = None) -> List[Sample]:
+        cut = (time.time() if now is None else now) - min(seconds, self.seconds)
+        with self.lock:
+            return [s for s in self.items if s.ts >= cut]
+
+    def __len__(self) -> int:
+        with self.lock:
+            return len(self.items)
+
+
 class _Stream:
     """A single fan-out stream: latest-sample cache + per-subscriber queues."""
 
     def __init__(self, name: str, ring: int = 64) -> None:
         self.name = name
+        self.history: Optional[_History] = (
+            _History(WATCH_SECONDS, WATCH_FPS[name]) if name in WATCH_FPS and WATCH_SECONDS > 0 else None)
         self.lock = threading.Lock()
         self.latest: Optional[Sample] = None
         self.ring: Deque[Sample] = deque(maxlen=ring)
@@ -86,6 +136,8 @@ class _Stream:
             self.latest = s
             self.ring.append(s)
             subs = list(self._subs)
+        if self.history is not None:
+            self.history.add(s)
         for q in subs:
             try:
                 q.put_nowait(s)
@@ -129,6 +181,8 @@ class MediaHub:
         self._running = threading.Event()
         self._has_rear = False
         self._mic_started = False
+        self._mic_last = 0.0                  # last time the mic produced audio (ours or shared)
+        self._mic_yield_until = 0.0           # voice agent owns the mic until then
         self.stats: Dict[str, int] = {k: 0 for k in self.streams}
 
     # ── lifecycle ──────────────────────────────────────────────────────
@@ -210,12 +264,28 @@ class MediaHub:
                 self.stats[cam] += 1
             self._sleep_to(t0, VIDEO_INTERVAL if v2_fail_streak == 0 else max(VIDEO_INTERVAL, 0.4))
 
+    def _mic_action(self, now: float) -> str:
+        """'yield' while the voice agent shares the mic, 'start' when capture needs
+        (re)starting (never started, or silent for MIC_RESTART_S: e.g. the SDK restarted),
+        else 'drain'."""
+        if now < self._mic_yield_until:
+            return "yield"
+        if not self._mic_started or now - self._mic_last > MIC_RESTART_S:
+            return "start"
+        return "drain"
+
     def _drain_mic_loop(self, _name: str) -> None:
         while self._running.is_set():
             t0 = time.time()
             try:
-                if not self._mic_started:
+                act = self._mic_action(t0)
+                if act == "yield":
+                    self._mic_started = False      # voice set its own rate; restart when we take over
+                    self._sleep_to(t0, MIC_INTERVAL)
+                    continue
+                if act == "start":
                     self._start_mic()
+                    self._mic_last = time.time()   # retry at most every MIC_RESTART_S
                 r = requests.get(f"{SDK_URL}/rover-mic", timeout=10)
                 if r.status_code == 200:
                     j = r.json()
@@ -223,6 +293,7 @@ class MediaHub:
                     for c in (j.get("chunks", []) or []):
                         self.streams["mic"].publish(c, {"rate": rate, "fmt": "pcm16_b64"})
                         self.stats["mic"] += 1
+                        self._mic_last = time.time()
             except Exception:
                 pass
             self._sleep_to(t0, MIC_INTERVAL)
@@ -259,8 +330,16 @@ class MediaHub:
         if st:
             st.unsubscribe(q)
 
+    def window(self, stream: str, seconds: float) -> List[Sample]:
+        """The last `seconds` of a front/rear/mic stream, oldest first (rover_watch)."""
+        st = self.streams.get(stream)
+        return st.history.window(seconds) if st and st.history is not None else []
+
     def publish(self, stream: str, payload: Any, meta: Optional[dict] = None):
         st = self.streams.get(stream)
+        if stream == "mic" and (meta or {}).get("src") == "voice":
+            self._mic_yield_until = time.time() + MIC_YIELD_S
+            self._mic_last = time.time()
         if st:
             st.publish(payload, meta)
             self.stats[stream] = self.stats.get(stream, 0) + 1
@@ -272,6 +351,7 @@ class MediaHub:
             "mic_started": self._mic_started,
             "subscribers": {k: v.sub_count() for k, v in self.streams.items()},
             "counts": dict(self.stats),
+            "watch": {k: len(v.history) for k, v in self.streams.items() if v.history is not None},
             "sdk": SDK_URL,
         }
 
@@ -308,6 +388,16 @@ def _build_app():
             return JSONResponse({"error": f"no sample for {stream}"}, status_code=404)
         return {"stream": s.stream, "ts": s.ts, "seq": s.seq,
                 "payload": s.payload, "meta": s.meta}
+
+    @app.get("/window/{stream}")
+    def window(stream: str, seconds: float = 8.0):
+        """The last `seconds` (<= MEDIA_HUB_WATCH_SECONDS) of front/rear/mic, oldest first."""
+        if stream not in HUB.streams or HUB.streams[stream].history is None:
+            return JSONResponse({"error": f"no history for {stream}"}, status_code=404)
+        seconds = max(0.5, min(float(seconds), WATCH_SECONDS))
+        return {"stream": stream, "now": time.time(), "seconds": seconds,
+                "samples": [{"ts": s.ts, "seq": s.seq, "payload": s.payload, "meta": s.meta}
+                            for s in HUB.window(stream, seconds)]}
 
     @app.get("/stream/{stream}")
     def stream_ndjson(stream: str):

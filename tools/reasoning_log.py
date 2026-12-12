@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -170,17 +171,31 @@ def _span_for(t_call: float, duration: float) -> Tuple[Optional[int], Optional[i
 
 
 # ── Image dereferencing: base64 blocks → frame refs ──────────────────────────
-def _image_refs_from_content(content: List[dict], frame_index: Optional[int]) -> List[str]:
-    """Turn inline image blocks into LeRobot frame references (no base64)."""
+# rover_see and the thinker put a "[front camera]" / "[rear camera]" text block right before each
+# image; that label decides which video stream the frame reference points at.
+_CAM_LABEL = re.compile(r"^\s*\[(front|rear)\s+camera\]\s*$", re.IGNORECASE)
+
+
+def _camera_label(text: Any) -> Optional[str]:
+    m = _CAM_LABEL.match(text) if isinstance(text, str) else None
+    return m.group(1).lower() if m else None
+
+
+def _image_refs_from_content(content: List[dict], frame_index: Optional[int],
+                             camera: str = "front") -> List[str]:
+    """Turn inline image blocks into LeRobot frame references (no base64).
+
+    `camera` is the stream for an image with no label before it (front: rover_see's default).
+    Before, every image was referenced as front, so rear-camera looks pointed at the wrong video."""
     refs: List[str] = []
     fi = frame_index if frame_index is not None else "?"
+    cam = camera
     for c in content:
         if not isinstance(c, dict):
             continue
+        cam = _camera_label(c.get("text")) or cam
         if "image" in c:
-            # We can't know front vs rear from the block alone; default front
-            # (rover_see/move capture front by default). Rear handled by label.
-            refs.append(f"observation.images.front#frame={fi}")
+            refs.append(f"observation.images.{cam}#frame={fi}")
     return refs
 
 
@@ -390,9 +405,11 @@ class ReasoningLoggerHook:
             return
 
         fi_ep, fi, _ = _frame_for(wt)
+        cam = "front"          # follows the last "[front|rear camera]" label in this message
         for c in content:
             if not isinstance(c, dict):
                 continue
+            cam = _camera_label(c.get("text")) or cam
             if "text" in c and c["text"]:
                 t = "reasoning" if role == "assistant" else "user_input"
                 self._emit(role=role, type=t, text=c["text"],
@@ -400,7 +417,7 @@ class ReasoningLoggerHook:
             elif "image" in c:
                 self._emit(role=role, type=("user_input" if role == "user" else "reasoning"),
                            text="[image]",
-                           image_refs=_image_refs_from_content([c], fi), wall_ts=wt)
+                           image_refs=_image_refs_from_content([c], fi, cam), wall_ts=wt)
             elif "toolUse" in c:
                 tu = c["toolUse"]
                 tuid = tu.get("toolUseId", "")

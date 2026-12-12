@@ -61,6 +61,7 @@ nav:
           - Record & controller: reference/tools/rover_record.md
           - Memory: reference/tools/rover_memory.md
           - Telegram: reference/tools/telegram.md
+          - Phone (SMS): reference/tools/hologram.md
           - Voice bridge: reference/tools/voice_bridge.md
           - Fleet (use_device): reference/tools/tiny_mcp.md
       - Dashboard API: reference/api.md

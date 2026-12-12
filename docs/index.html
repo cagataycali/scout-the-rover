@@ -8,11 +8,13 @@
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 <title>scout · Earth Rover Mini</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 300 300%22%3E%3Crect width=%22300%22 height=%22300%22 rx=%2256%22 fill=%22%23000%22/%3E%3Cpath transform=%22translate(70.8 41.6)%22 fill=%22%2300cc60%22 d=%22M30.2558 216.833V186.914H0V148.926H36.9794V179.182H121.023V127.075H30.2558V97.1548H0V29.9197H30.2558V0H127.747V29.9197H158.339V67.5714H121.023V37.9879H36.9794V89.759H127.747V119.006H158.339V186.914H127.747V216.833H30.2558Z%22/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23000'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%2300cc60' stroke-width='4'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%2300cc60'/%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=swap" />
-<link rel="stylesheet" href="css/style.css?v=strands2" />
-<script src="js/brand.js?v=strands2"></script>
+<link rel="stylesheet" href="css/style.css?v=ui1210144625" />
+<script src="js/brand.js?v=ui1212brand"></script>
 </head>
 <body>
 <div class="aurora"></div>
@@ -23,7 +25,7 @@
 <!-- 🔐 auth gate (WebAuthn passkey) -->
 <div class="auth-gate hidden" id="authGate">
   <div class="auth-card glass" id="authCard">
-    <div class="auth-logo" data-wordmark aria-label="Strands"></div>
+    <div class="auth-logo" data-wordmark aria-label="scout"></div>
     <h2 id="authTitle">scout</h2>
     <p class="auth-sub" id="authSub">authenticating…</p>
     <div class="auth-field hidden" id="authBootstrapWrap">
@@ -40,52 +42,74 @@
 <!-- top status bar -->
 <header class="topbar glass">
   <div class="brand">
-    <a class="logo" href="https://strandsagents.com/" title="Strands Agents" aria-label="Strands Agents" data-wordmark></a>
+    <a class="logo" href="/" title="scout" aria-label="scout" data-wordmark></a>
     <div class="brand-txt">
-      <strong>scout</strong>
       <small id="connState">connecting…</small>
     </div>
   </div>
   <div class="stat-pills">
-    <div class="pill" id="pillBattery"><span class="pi">🔋</span><span class="pv" id="vBattery">--</span></div>
-    <div class="pill" id="pillSignal"><span class="pi">📶</span><span class="pv" id="vSignal">--</span></div>
-    <div class="pill" id="pillGps"><span class="pi">📍</span><span class="pv" id="vGps">--</span></div>
+    <div class="pill" id="pillBattery" title="battery"><span class="pi" id="icoBattery"></span><span class="pv" id="vBattery">--</span></div>
+    <div class="pill" id="pillSignal" title="signal"><span class="pi" id="icoSignal"></span><span class="pv" id="vSignal">--</span></div>
+    <div class="pill" id="pillGps" title="GPS"><span class="pi" data-icon="pin"></span><span class="pv" id="vGps">--</span></div>
   </div>
   <div class="persona-pills" id="personaPills" aria-label="personas"></div>
   <button class="icon-btn theme-btn" data-theme-toggle aria-label="theme" title="paper / dark">
     <svg class="ico-moon" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></svg>
     <svg class="ico-sun" viewBox="0 0 24 24"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5h0a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0V3a1 1 0 0 1 1-1zm0 18a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0v-2a1 1 0 0 1 1-1zM2 12a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H3a1 1 0 0 1-1-1zm17 0a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2h-2a1 1 0 0 1-1-1zM4.93 4.93a1 1 0 0 1 1.41 0l1.42 1.41a1 1 0 0 1-1.42 1.42L4.93 6.34a1 1 0 0 1 0-1.41zm11.31 11.31a1 1 0 0 1 1.42 0l1.41 1.42a1 1 0 0 1-1.41 1.41l-1.42-1.41a1 1 0 0 1 0-1.42zM4.93 19.07a1 1 0 0 1 0-1.41l1.41-1.42a1 1 0 0 1 1.42 1.42l-1.42 1.41a1 1 0 0 1-1.41 0zM16.24 7.76a1 1 0 0 1 0-1.42l1.42-1.41a1 1 0 0 1 1.41 1.41l-1.41 1.42a1 1 0 0 1-1.42 0z"/></svg>
   </button>
-  <a class="icon-btn" href="/replay" aria-label="replay" title="recordings replay" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center">🎞️</a>
-  <button class="icon-btn" id="btnLock" aria-label="lock" title="lock / sign out" onclick="window.ScoutAuth && window.ScoutAuth.logout()">🔒</button>
-  <button class="icon-btn" id="btnSettings" aria-label="settings">⚙️</button>
+  <a class="icon-btn replay-btn" href="/replay" aria-label="replay" title="recordings replay" data-icon="replay"></a>
+  <button class="icon-btn lock-btn" id="btnLock" aria-label="lock" title="lock / sign out" onclick="window.ScoutAuth && window.ScoutAuth.logout()" data-icon="lock"></button>
+  <button class="icon-btn" id="btnSettings" aria-label="settings" title="settings" data-icon="sliders"></button>
 </header>
 
 <main class="stage">
   <!-- camera viewport -->
   <section class="camera-wrap glass">
     <img id="camFront" class="cam" alt="front camera" />
+    <div class="cam-boxes" id="camBoxes" aria-hidden="true"></div>
+    <div class="cam-stale" id="camStale" role="status"></div>
+    <div class="cam-banner hidden" id="camBanner" role="alert">
+      <span class="cb-dot"></span>
+      <div class="cb-txt"><b id="camBannerWho">rover is moving</b><small id="camBannerWhy"></small></div>
+      <button class="cb-btn cb-stop" id="cbStop" type="button">STOP</button>
+      <button class="cb-btn" id="cbDriveOff" type="button" title="turn thinker drive off (it can still observe)">stop thinker driving</button>
+    </div>
+    <button class="cam-armed hidden" id="camArmed" type="button" title="the thinker is allowed to move the rover — tap to turn that off"><i data-icon="thinker_drive"></i><span>thinker may drive</span></button>
     <img id="camRear" class="cam cam-pip" alt="rear camera (tap to swap)" title="tap to swap" />
     <div class="cam-overlay">
       <div class="cam-tag" id="camTag">FRONT</div>
       <div class="cam-actions">
-        <button class="chip" id="btnSwap">⇆ swap</button>
-        <button class="chip" id="btnLamp">💡 lamp</button>
-        <button class="chip" id="btnSnap">📸</button>
+        <button class="chip" id="btnBoxes" title="show what YOLO detects" aria-label="detection boxes"><i data-icon="eye"></i><span class="chip-txt">boxes</span></button>
+        <button class="chip" id="btnSwap" title="swap cameras"><i data-icon="swap"></i><span class="chip-txt">swap</span></button>
+        <button class="chip" id="btnLamp" title="lamp"><i data-icon="bulb"></i><span class="chip-txt">lamp</span></button>
+        <button class="chip" id="btnSnap" title="save a snapshot" aria-label="snapshot"><i data-icon="camera"></i></button>
       </div>
     </div>
     <div class="hud" id="hud">
       <span id="hudSpeed">0.0 m/s</span>
       <span id="hudOrient">0°</span>
-      <span id="kbHint" title="W/S drive · A/D turn · Space stop · [ ] or 1-5 speed · Shift turbo">⌨️ WASD <b id="driveSpeedHud">55%</b></span>
+      <span id="hudCmd" class="hud-cmd hidden"></span>
+      <span id="kbHint" title="W/S drive · A/D turn · Space = emergency STOP · [ ] or 1-5 speed · Shift turbo">WASD <b id="driveSpeedHud">55%</b></span>
     </div>
   </section>
 
   <!-- chat / agent stream -->
   <section class="chat glass" id="chatPane">
-    <div class="chat-log" id="chatLog">
-      <div class="msg sys">👋 I'm <b>scout</b>. Tell me what to do — “look around”, “drive to the tree”, or just chat.</div>
+    <div class="ptabs" role="tablist">
+      <button class="ptab on" data-pane="chat" role="tab">chat</button>
+      <button class="ptab" data-pane="activity" role="tab">activity<span class="act-badge hidden" id="actBadge"></span></button>
+      <button class="model-badge hidden" id="modelBadge" type="button"></button>
     </div>
+    <div class="chat-log" id="chatLog">
+      <div class="msg sys welcome">I'm <b>scout</b>. Tell me what to do — “drive to the tree”, “find the chair” — or just chat.
+        <div class="suggest">
+          <button class="chip" type="button" data-suggest="Describe what you see right now. Don't move.">what do you see?</button>
+          <button class="chip" type="button" data-suggest="Quick status report: battery, signal, and what's in front of you. Don't move.">status</button>
+          <button class="chip" type="button" data-suggest="What have you and the thinker been up to recently? Don't move.">what did I miss?</button>
+        </div>
+      </div>
+    </div>
+    <div class="act-log hidden" id="actLog"></div>
   </section>
 </main>
 
@@ -106,10 +130,10 @@
 
 <!-- bottom command bar -->
 <footer class="cmdbar glass">
-  <button class="icon-btn" id="btnJoy" aria-label="joystick">🕹️</button>
-  <button class="icon-btn" id="btnMic" aria-label="voice">🎙️</button>
-  <input id="cmdInput" type="text" placeholder="message scout…" autocomplete="off" />
-  <button class="send-btn" id="btnSend" aria-label="send">↑</button>
+  <button class="icon-btn" id="btnJoy" aria-label="joystick" title="joystick" data-icon="joystick"></button>
+  <button class="icon-btn" id="btnMic" aria-label="voice" title="talk to scout" data-icon="mic"></button>
+  <input id="cmdInput" type="text" placeholder="message scout…" autocomplete="off" enterkeyhint="send" />
+  <button class="send-btn" id="btnSend" aria-label="send" data-icon="send"></button>
 </footer>
 
 <!-- settings drawer -->
@@ -117,75 +141,146 @@
 <aside class="drawer glass hidden" id="drawer">
   <div class="drawer-head">
     <h2>Configuration</h2>
-    <button class="icon-btn" id="btnCloseDrawer">✕</button>
+    <div class="drawer-quick">
+      <a class="icon-btn" href="/replay" aria-label="replay" title="recordings replay" data-icon="replay"></a>
+      <button class="icon-btn" data-theme-toggle aria-label="theme" title="paper / dark" data-icon="contrast"></button>
+      <button class="icon-btn" aria-label="lock" title="lock / sign out" onclick="window.ScoutAuth && window.ScoutAuth.logout()" data-icon="lock"></button>
+    </div>
+    <button class="icon-btn" id="btnCloseDrawer" aria-label="close" data-icon="close"></button>
   </div>
 
+  <nav class="dtabs" role="tablist">
+    <button class="dtab on" data-dtab="agent" role="tab">Agent</button>
+    <button class="dtab" data-dtab="personas" role="tab">Personas</button>
+    <button class="dtab" data-dtab="phone" role="tab">Phone</button>
+    <button class="dtab" data-dtab="access" role="tab">Access</button>
+    <button class="dtab" data-dtab="advanced" role="tab">Advanced</button>
+  </nav>
+
   <div class="drawer-body">
-    <label class="field">
-      <span>WebSocket URL</span>
-      <input id="cfgWsUrl" type="text" placeholder="ws://localhost:8080" />
-      <small>Where the dashboard connects. Defaults to this page's origin.</small>
-    </label>
-
-    <label class="field">
-      <span>Rover SDK URL / port</span>
-      <input id="cfgSdkUrl" type="text" placeholder="http://localhost:8003  (or just 8003)" />
-      <small>Earth Rovers SDK endpoint for camera/telemetry/control. A bare number becomes http://localhost:&lt;port&gt;.</small>
-    </label>
-
-    <label class="field">
-      <span>Model ID</span>
-      <input id="cfgModel" type="text" placeholder="global.anthropic.claude-sonnet-4-5-…" />
-    </label>
-
-    <label class="field">
-      <span>System prompt</span>
-      <textarea id="cfgPrompt" rows="8" placeholder="scout persona…"></textarea>
-      <small><button class="link-btn" id="btnResetPrompt">reset to default</button></small>
-    </label>
-
-    <div class="field-row">
-      <label class="field">
-        <span>Voice provider</span>
-        <select id="cfgVoiceProvider">
-          <option value="openai">OpenAI Realtime</option>
-          <option value="nova_sonic">Nova Sonic</option>
-          <option value="gemini">Gemini Live</option>
-        </select>
-      </label>
-      <label class="field">
-        <span>Voice</span>
-        <input id="cfgVoiceName" type="text" placeholder="marin / matthew / Kore" />
-      </label>
-    </div>
-
-    <div class="persona-section" id="personaSection">
-      <h3>Personas</h3>
-      <small class="env-hint">Who is running on Scout. Container personas are started/stopped by a host-side supervisor (no docker socket in this container); <b>thinker drive</b> and <b>rec</b> are live switches the processes poll every cycle.</small>
-      <div id="personaList" class="persona-list"></div>
-      <small class="env-hint" id="personaNote"></small>
-    </div>
-
-    <div class="passkey-section" id="passkeySection">
-      <h3>Admin passkeys</h3>
-      <small class="env-hint">Devices allowed to drive this rover. Add a teammate's device, rename, or revoke. You can't remove the last one.</small>
-      <div id="passkeyList" class="passkey-list"></div>
-      <button class="chip" id="btnAddPasskey">+ enroll this device / a new passkey</button>
-      <a class="chip" id="btnFieldCard" href="/field-card" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center">🎫 onboard a teammate (QR card)</a>
-      <a class="chip" id="btnTrust" href="/trust" target="_blank" rel="noopener" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center">🔏 trust on iOS / Android (install CA)</a>
-      <div class="passkey-msg" id="passkeyMsg"></div>
-    </div>
-
-    <div class="env-section">
-      <h3>Credentials &amp; env</h3>
-      <small class="env-hint">Masked values are hidden — leave them to keep, edit to change.</small>
-      <div id="envList" class="env-list"></div>
-      <div class="env-add">
-        <input id="envNewKey" placeholder="KEY" />
-        <input id="envNewVal" placeholder="value" />
-        <button class="chip" id="btnEnvAdd">+ add</button>
+    <!-- ── Agent ── -->
+    <section class="dpane" data-dpane="agent">
+      <div class="field-row">
+        <label class="field">
+          <span>Model <small class="field-tag" id="cfgProvider"></small></span>
+          <select id="cfgModelSel"></select>
+          <input id="cfgModel" type="text" class="hidden" placeholder="model id" />
+          <small id="cfgModelHint">Used by the dashboard chat right away; Telegram and the thinker pick it up when they restart.</small>
+        </label>
+        <label class="field" id="effortField">
+          <span>Reasoning effort</span>
+          <select id="cfgEffort">
+            <option value="">model default</option>
+            <option value="none">none (fastest)</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high (slowest)</option>
+          </select>
+          <small>Higher = more careful answers, slower replies.</small>
+        </label>
       </div>
-    </div>
+
+      <label class="field">
+        <span>System prompt <small class="field-tag" id="cfgPromptTag"></small></span>
+        <textarea id="cfgPrompt" rows="8" placeholder="scout persona…"></textarea>
+        <small><button class="link-btn" id="btnResetPrompt">reset to default</button></small>
+      </label>
+
+      <div class="field-row">
+        <label class="field">
+          <span>Voice provider</span>
+          <select id="cfgVoiceProvider">
+            <option value="openai">OpenAI Realtime</option>
+            <option value="nova_sonic">Nova Sonic</option>
+            <option value="gemini">Gemini Live</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Voice</span>
+          <input id="cfgVoiceName" type="text" placeholder="marin / matthew / Kore" />
+        </label>
+      </div>
+      <label class="field">
+        <span>Voice model</span>
+        <select id="cfgVoiceModel"><option value="">provider default</option></select>
+        <small>Used by the next voice session (mic button) and the rover's own voice persona when it restarts.</small>
+      </label>
+    </section>
+
+    <!-- ── Personas ── -->
+    <section class="dpane hidden" data-dpane="personas">
+      <div class="persona-section" id="personaSection">
+        <small class="env-hint">Who is running on Scout. Tap a row to start or stop it. <b>thinker drive</b> and <b>rec</b> are live switches the processes check every cycle.</small>
+        <div id="personaList" class="persona-list"></div>
+        <small class="env-hint" id="personaNote"></small>
+      </div>
+    </section>
+
+    <!-- ── Phone (SMS via the rover's Hologram SIM) ── -->
+    <section class="dpane hidden" data-dpane="phone">
+      <div id="phonePane"></div>
+    </section>
+
+    <!-- ── Access ── -->
+    <section class="dpane hidden" data-dpane="access">
+      <div class="passkey-section" id="passkeySection">
+        <h3>Admin passkeys</h3>
+        <small class="env-hint">Devices allowed to drive this rover. Add a teammate's device, rename, or revoke. You can't remove the last one.</small>
+        <div id="passkeyList" class="passkey-list"></div>
+        <button class="chip" id="btnAddPasskey">+ enroll this device / a new passkey</button>
+        <div class="passkey-msg" id="passkeyMsg"></div>
+      </div>
+
+      <div class="token-section" id="tokenSection">
+        <h3>Device tokens</h3>
+        <small class="env-hint">For apps and scripts that can't use a passkey (the iOS app, a laptop script). Each token can be revoked on its own. Only a passkey sign-in can create or revoke them.</small>
+        <div id="tokenList" class="token-list"></div>
+        <div class="token-add">
+          <input id="tokName" placeholder="name, e.g. iPhone app" maxlength="64" />
+          <select id="tokDays">
+            <option value="30">30 days</option>
+            <option value="365" selected>1 year</option>
+            <option value="1825">5 years</option>
+          </select>
+          <button class="chip" id="btnTokMint">+ create</button>
+        </div>
+        <div class="token-new hidden" id="tokNew">
+          <small>Copy it now — it won't be shown again.</small>
+          <div class="token-new-row"><code id="tokNewVal"></code><button class="chip" id="btnTokCopy">copy</button></div>
+        </div>
+        <div class="passkey-msg" id="tokMsg"></div>
+      </div>
+
+      <div class="access-links">
+        <a class="chip" id="btnFieldCard" href="/field-card" target="_blank" rel="noopener">onboard a teammate (QR card)</a>
+        <a class="chip" id="btnTrust" href="/trust" target="_blank" rel="noopener">trust on iOS / Android (install CA)</a>
+      </div>
+    </section>
+
+    <!-- ── Advanced ── -->
+    <section class="dpane hidden" data-dpane="advanced">
+      <label class="field">
+        <span>WebSocket URL</span>
+        <input id="cfgWsUrl" type="text" placeholder="ws://localhost:8080" />
+        <small>Where the dashboard connects. Defaults to this page's origin.</small>
+      </label>
+
+      <label class="field">
+        <span>Rover SDK URL / port</span>
+        <input id="cfgSdkUrl" type="text" placeholder="http://localhost:8003  (or just 8003)" />
+        <small>Earth Rovers SDK endpoint for camera/telemetry/control. A bare number becomes http://localhost:&lt;port&gt;.</small>
+      </label>
+
+      <div class="env-section">
+        <h3>Credentials &amp; env</h3>
+        <small class="env-hint">Secrets are masked — leave them to keep, type a new value to change.</small>
+        <div id="envList" class="env-list"></div>
+        <div class="env-add">
+          <input id="envNewKey" placeholder="KEY" />
+          <input id="envNewVal" placeholder="value" />
+          <button class="chip" id="btnEnvAdd">+ add</button>
+        </div>
+      </div>
 
     <details class="schema-section">
       <summary><h3 style="display:inline">Dataset schema <small class="schema-tag">LeRobot v3</small></h3></summary>
@@ -220,9 +315,10 @@
         <small class="env-hint"><code>observation.images.front</code> + <code>.rear</code> (MP4) · per-episode WAV audio · <code>action_age</code> · ECoT reasoning sidecar (prompt → tool calls → results) → exported to 🤗 <code>scout-earthrover-ecot</code>.</small>
       </div>
     </details>
+    </section>
   </div>
 
-  <div class="drawer-foot">
+  <div class="drawer-foot" id="drawerFoot">
     <button class="btn-ghost" id="btnCloseDrawer2">Cancel</button>
     <button class="btn-primary" id="btnSaveCfg">Save & apply</button>
   </div>
@@ -230,8 +326,9 @@
 
 <div class="toast-host" id="toastHost"></div>
 
-<script src="js/auth.js?v=strands2"></script>
-<script src="js/app.js?v=strands2"></script>
-<script src="js/personas.js?v=strands2"></script>
+<script src="js/auth.js?v=ui1210144625"></script>
+<script src="js/app.js?v=ui1210144625"></script>
+<script src="js/personas.js?v=ui1210144625"></script>
+<script src="js/phone.js?v=ui1210144625"></script>
 </body>
 </html>

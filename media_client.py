@@ -85,6 +85,23 @@ def latest_frame_b64(camera: str = "front") -> Optional[str]:
     return None
 
 
+def window(stream: str, seconds: float) -> list:
+    """The last `seconds` of 'front'/'rear'/'mic' from the hub's short-term memory,
+    oldest first, as [{ts, payload, meta}]. Empty when no hub (no SDK fallback:
+    the SDK keeps no history)."""
+    h = _inproc_hub()
+    if h:
+        return [{"ts": s.ts, "payload": s.payload, "meta": s.meta} for s in h.window(stream, seconds)]
+    if HUB_ENABLED != "off":
+        try:
+            r = requests.get(f"{_hub_url()}/window/{stream}", params={"seconds": seconds}, timeout=15)
+            if r.status_code == 200:
+                return r.json().get("samples", [])
+        except Exception:
+            pass
+    return []
+
+
 def latest_data() -> Optional[dict]:
     """Newest telemetry dict. Hub → SDK fallback."""
     h = _inproc_hub()
