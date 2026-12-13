@@ -85,6 +85,7 @@ EVENTS = SimpleNamespace(
     TRANSCRIPT_START="bidi_transcript_start",
     TRANSCRIPT_DELTA="bidi_transcript_delta",
     TRANSCRIPT_STOP="bidi_transcript_stop",
+    TRANSCRIPT_BLOCK="bidi_transcript_block",   # the final text (1.59: not on the stop event)
     BARGE_IN="bidi_barge_in",             # was bidi_interruption
     USAGE="bidi_usage",
 )

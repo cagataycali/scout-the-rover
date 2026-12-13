@@ -53,8 +53,8 @@ robots. See [Auth](../guide/auth.md).
 
 | method | path | params | anonymous? | what |
 |---|---|---|---|---|
-| `POST` | `/api/chat` | — | 🔒 session | tiny.technology endpoint-device chat (use_device invoke → here). Gated like everything else. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L807">src</a> |
-| `WS` | `/ws/chat` | — | 🔒 session | WebSocket: chat (streaming agent) · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L592">src</a> |
+| `POST` | `/api/chat` | — | 🔒 session | tiny.technology endpoint-device chat (use_device invoke → here). Gated like everything else. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L804">src</a> |
+| `WS` | `/ws/chat` | — | 🔒 session | WebSocket: chat (streaming agent) · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L589">src</a> |
 | `WS` | `/ws/voice` | — | 🔒 session | Voice: browser mic ↔ bidi model (PCM16 over WS). Pragmatic streaming bridge. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1347">src</a> |
 
 ### Personas
@@ -108,11 +108,11 @@ robots. See [Auth](../guide/auth.md).
 
 | method | path | params | anonymous? | what |
 |---|---|---|---|---|
-| `GET` | `/` | — | ✅ public | The cockpit SPA shell (`docs/index.html`); the login/enrol screen loads from here. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1571">src</a> |
-| `GET` | `/ca` | — | ✅ public | Serve the mkcert root CA so iOS/Android can trust scout's HTTPS. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1480">src</a> |
-| `GET` | `/field-card` | — | ✅ public | Printable QR field-setup card (public — it's just the access URL). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1535">src</a> |
-| `GET` | `/replay` | — | ✅ public | The dataset replay page (`docs/replay.html`). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1472">src</a> |
-| `GET` | `/trust` | — | ✅ public | On-device CA-trust helper: QR to /ca + iOS/Android step-by-step. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1503">src</a> |
+| `GET` | `/` | — | ✅ public | The cockpit SPA shell (`docs/index.html`); the login/enrol screen loads from here. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1576">src</a> |
+| `GET` | `/ca` | — | ✅ public | Serve the mkcert root CA so iOS/Android can trust scout's HTTPS. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1485">src</a> |
+| `GET` | `/field-card` | — | ✅ public | Printable QR field-setup card (public — it's just the access URL). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1540">src</a> |
+| `GET` | `/replay` | — | ✅ public | The dataset replay page (`docs/replay.html`). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1477">src</a> |
+| `GET` | `/trust` | — | ✅ public | On-device CA-trust helper: QR to /ca + iOS/Android step-by-step. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1508">src</a> |
 
 ### Other
 

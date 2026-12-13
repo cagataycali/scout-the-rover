@@ -429,7 +429,7 @@ def _run_turn_blocking(prompt: str, q: "queue.Queue[dict]") -> None:
             # Per-turn live state injection (same as REPL).
             try:
                 a.system_prompt = (
-                    f"{_memory.recall_block()}\n"
+                    f"{_memory.recall_block(channel='cockpit')}\n"   # every channel, one Scout
                     f"{scout_agent.live_state_block()}\n"
                     f"{scout_agent.spatial_block()}\n"       # room map + estimated pose
                     f"{scout_agent.perception_block()}\n"    # what YOLO sees right now
@@ -440,16 +440,14 @@ def _run_turn_blocking(prompt: str, q: "queue.Queue[dict]") -> None:
                 pass
             a.callback_handler = WSStreamHandler(q)
 
+            _memory.record("cockpit", "owner", prompt)      # now: the voice session hears of it at once
             scout_agent._auto_recorder.begin_turn(prompt)
             result = None
             try:
                 result = a(scout_agent.build_turn_input(prompt))
             finally:
                 scout_agent._auto_recorder.end_turn()
-                try:
-                    _memory.record_turn(prompt, result)
-                except Exception:
-                    pass
+                _memory.record("cockpit", "scout", _memory.reply_text(result))
 
             # Final text
             text = ""
@@ -526,15 +524,14 @@ async def api_chat_history(request: Request):
             print(f"⚠️ history: {e}", flush=True)
     try:
         import memory as _memory
-        turns = list(_memory.iter_turns())[-20:]
+        rows = _memory.recent(10, channel="cockpit")       # every channel, labelled
     except Exception:
-        turns = []
+        rows = []
     items = []
-    for t in turns:
-        if t.get("prompt"):
-            items.append({"kind": "user", "text": t["prompt"], "ts": t.get("ts")})
-        if t.get("reply"):
-            items.append({"kind": "bot", "text": t["reply"], "ts": t.get("ts")})
+    for r in rows:
+        tag = "" if r["channel"] == "cockpit" else f"[{r['channel']}] "
+        items.append({"kind": "user" if r["role"] == "owner" else "bot", "text": tag + r["text"],
+                      "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(r["ts"])), "channel": r["channel"]})
     return {"source": "memory", "items": items}
 
 
@@ -826,12 +823,15 @@ async def api_chat(request: Request):
         with _agent_busy:
             a = scout_agent.build_agent(persona="fleet", fleet=True)
             a.system_prompt = (
-                f"{_memory.recall_block()}\n{scout_agent.live_state_block()}\n"
+                f"{_memory.recall_block(channel='fleet')}\n{scout_agent.live_state_block()}\n"
                 f"{scout_agent.spatial_block()}\n{scout_agent.perception_block()}\n{_get_active_prompt()}\n\n"
                 "This request was relayed from another of the owner\x27s devices via tiny.technology; "
                 "answer it directly and briefly (1-3 sentences)."
             )
-            return str(a(prompt))
+            _memory.record("fleet", "owner", prompt)
+            reply = str(a(prompt))
+            _memory.record("fleet", "scout", reply)
+            return reply
 
     t0 = time.time()
     try:
@@ -1403,8 +1403,11 @@ async def ws_voice(ws: WebSocket):
                 await ws.send_text(json.dumps({"type": "barge_in"}))
             elif kind == bidi.EVENTS.RESPONSE_START:   # a new reply: the browser plays again
                 await ws.send_text(json.dumps({"type": "response_start"}))
-            elif kind in (bidi.EVENTS.TRANSCRIPT_DELTA, bidi.EVENTS.TRANSCRIPT_STOP):
-                final = kind == bidi.EVENTS.TRANSCRIPT_STOP
+            elif kind == bidi.EVENTS.TRANSCRIPT_DELTA or kind == bidi.EVENTS.TRANSCRIPT_BLOCK or (
+                    kind == bidi.EVENTS.TRANSCRIPT_STOP and event.get("transcript")):
+                # 1.59 puts the final text on the block event, not on the stop event; the
+                # browser closes the bubble on the first "final", so only one event sends it
+                final = kind != bidi.EVENTS.TRANSCRIPT_DELTA
                 await ws.send_text(json.dumps({
                     "type": "transcript", "role": event.get("role", "user"),
                     "id": event.get("content_id", ""), "final": final,
@@ -1418,6 +1421,8 @@ async def ws_voice(ws: WebSocket):
 
     agent, _ = build_voice_agent(provider, voice, audio="laptop")
     bin_, bout = _BrowserInput(), _BrowserOutput()
+    from voice_agent import _SharedMemory
+    shared = _SharedMemory("cockpit-voice")    # one Scout: records here, hears the other channels
 
     async def _reader():
         """Read PCM16 from browser → in_q."""
@@ -1440,7 +1445,7 @@ async def ws_voice(ws: WebSocket):
     reader_task = asyncio.create_task(_reader())
     try:
         runner = asyncio.create_task(
-            agent.run(inputs=[bin_], outputs=[bout])
+            agent.run(inputs=[bin_], outputs=[bout, shared])
         )
         stopper = asyncio.create_task(stop_evt.wait())
         # Whichever ends first: the browser hangs up, or the session dies (bad key, model

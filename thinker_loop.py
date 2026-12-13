@@ -186,7 +186,7 @@ NOOP is ONLY allowed if: battery<25 OR you've already moved+reported in
 the last 60s OR there's literally a wall in every direction. Otherwise,
 ACT. Cagatay wants to see scout being scout — not a parked sensor.
 """
-    return f"{_memory.recall_block()}\n{live_state_block()}\n{BASE_PROMPT}\n{extra}"
+    return f"{_memory.recall_block(channel='thinker')}\n{live_state_block()}\n{BASE_PROMPT}\n{extra}"
 
 
 def _build_agent() -> Agent:
@@ -231,7 +231,7 @@ def cycle(agent: Agent) -> None:
         text = str(result)[:1200]
         print(f"[{_now()}] 🧠 → {text[:240]}", flush=True)
         try:
-            _memory.record_turn(f"[thinker] {user_turn}", result)
+            _memory.record_turn(user_turn, result, channel="thinker")   # seen by the thinker only
         except Exception:
             pass
         # Feed the thinker's observation into the voice channel as context.

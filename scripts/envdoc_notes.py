@@ -184,10 +184,10 @@ NOTES = {
     "SCOUT_CLIP_MODEL": "Memory index: CLIP model for image embeddings (`openai/clip-vit-base-patch32`).",
     "ECOT_EVENTS_DB": "ECoT export: override path of the reasoning events SQLite.",
     # ── memory ────────────────────────────────────────────────────────────────
-    "SCOUT_MEMORY_DIR": "Directory of the shared SQLite brain (`.scout_memory` locally, `.memory` in compose).",
-    "SCOUT_MEMORY_PROMPT_MAX": "Max chars of recalled memory injected into the system prompt.",
-    "SCOUT_MEMORY_RECALL_TURNS": "How many recent turns to recall.",
-    "SCOUT_MEMORY_REPLY_MAX": "Max chars of a reply stored per turn.",
+    "SCOUT_MEMORY_DIR": "Where the shared interaction memory lives (`.memory`, mounted in every container): `interactions.sqlite`, the one window of what was said on voice, Telegram, the cockpit, the CLI and fleet relays.",
+    "SCOUT_MEMORY_PROMPT_MAX": "Max chars of an owner message kept in the shared memory (1000).",
+    "SCOUT_MEMORY_RECALL_TURNS": "How many recent exchanges, across every channel, each persona gets in its prompt (8).",
+    "SCOUT_MEMORY_REPLY_MAX": "Max chars of a Scout reply kept in the shared memory (1500).",
     # ── cockpit ───────────────────────────────────────────────────────────────
     "DASH_HOST": "Bind address of the cockpit server.",
     "DASH_PORT": "Cockpit port (8080).",

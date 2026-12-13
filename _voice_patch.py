@@ -29,6 +29,9 @@ leaves the method alone instead of crashing.
    `truncate_reply(model, response_id, ms)` cuts the reply in the conversation down to what the
    owner actually heard, so Scout does not believe it said the rest (over a WebSocket the client
    has to do this; the server cannot know what was played).
+
+5. `add_context(model, text)`: a system note in the conversation that asks for no reply, used to
+   give the voice session what was said on the other channels (memory.py).
 """
 from __future__ import annotations
 
@@ -187,6 +190,19 @@ async def truncate_reply(model, response_id, audio_end_ms: int) -> bool:
         return True
     except Exception as e:
         logger.warning("conversation.item.truncate failed: %s", e)
+        return False
+
+
+async def add_context(model, text: str) -> bool:
+    """Add `text` to the conversation as a system note, without asking for a reply."""
+    if not text or not hasattr(model, "_send_event") or getattr(model, "_websocket", None) is None:
+        return False
+    try:
+        await model._send_event({"type": "conversation.item.create", "item": {
+            "type": "message", "role": "system", "content": [{"type": "input_text", "text": text}]}})
+        return True
+    except Exception as e:
+        logger.warning("context note failed: %s", e)
         return False
 
 

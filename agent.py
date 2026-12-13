@@ -473,7 +473,7 @@ def build_agent(extra_tools: Optional[list] = None, *, persona: str = "main", fl
         model=build_model(),
         tools=tools,
         system_prompt=(
-            f"{_memory.recall_block()}\n{live_state_block()}\n{spatial_block()}\n{perception_block()}\n{BASE_PROMPT}\n"
+            f"{_memory.recall_block(channel=persona)}\n{live_state_block()}\n{spatial_block()}\n{perception_block()}\n{BASE_PROMPT}\n"
             f"{cosmos_block}\n{dataset_block}{tiny_mcp.prompt_block(persona, fleet=fleet)}"
         ),
         hooks=[ReasoningLoggerHook(agent_id="main" if persona == "main" else persona)],
@@ -486,17 +486,15 @@ def main() -> None:
     if len(sys.argv) > 1:
         # one-shot
         prompt = " ".join(sys.argv[1:])
-        agent.system_prompt = f"{_memory.recall_block()}\n{live_state_block()}\n{spatial_block()}\n{perception_block()}\n{BASE_PROMPT}"
+        agent.system_prompt = f"{_memory.recall_block(channel='cli')}\n{live_state_block()}\n{spatial_block()}\n{perception_block()}\n{BASE_PROMPT}"
+        _memory.record("cli", "owner", prompt)   # now, so the other personas see it at once
         _auto_recorder.begin_turn(prompt)
         _result = None
         try:
             _result = agent(build_turn_input(prompt))
         finally:
             _auto_recorder.end_turn()
-            try:
-                _memory.record_turn(prompt, _result)
-            except Exception as _e:
-                print(f"🧠 memory: skipped ({_e})", flush=True)
+            _memory.record("cli", "scout", _memory.reply_text(_result))
         return
 
     print("🛞 scout — Earth Rover Mini agent. Ctrl+C or 'exit' to quit.")
@@ -511,7 +509,8 @@ def main() -> None:
         if q.lower() in ("exit", "quit", "q"):
             break
         # Per-turn live state injection
-        agent.system_prompt = f"{_memory.recall_block()}\n{live_state_block()}\n{spatial_block()}\n{perception_block()}\n{BASE_PROMPT}"
+        agent.system_prompt = f"{_memory.recall_block(channel='cli')}\n{live_state_block()}\n{spatial_block()}\n{perception_block()}\n{BASE_PROMPT}"
+        _memory.record("cli", "owner", q)
         _auto_recorder.begin_turn(q)
         _result = None
         try:
@@ -522,10 +521,7 @@ def main() -> None:
             print(f"error: {e}")
         finally:
             _auto_recorder.end_turn()
-            try:
-                _memory.record_turn(q, _result)
-            except Exception as _e:
-                print(f"🧠 memory: skipped ({_e})", flush=True)
+            _memory.record("cli", "scout", _memory.reply_text(_result))
 
 
 if __name__ == "__main__":

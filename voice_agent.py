@@ -39,6 +39,7 @@ load_dotenv()
 # 🩹 Patch strands so rover image tool-results work on OpenAI Realtime
 # (1.57.1 _send_tool_result still refuses image blocks; see _voice_patch.py)
 import _voice_patch  # noqa: F401,E402
+import memory as _memory  # noqa: E402
 # The ONE place Scout imports Strands bidi names (strands.bidi or strands.experimental.bidi)
 from tools import _bidi_compat as bidi  # noqa: E402
 
@@ -139,8 +140,15 @@ Use telegram to report back to your operator (Cagatay) — share a snapshot of
 something cool you found, flag a hazard, or note an interesting person you met.
 Keep updates short and genuine. This is how a roaming scout phones home.
 
+ONE SCOUT, MANY CHANNELS: you are the same Scout on voice, Telegram and the
+cockpit chat. System notes titled "Recent interactions" and "Meanwhile on other
+channels" tell you what the owner said there and what you answered (and did).
+Use them for continuity: if the owner asks "did you get my message?" or "what
+were you doing?", you know. They are context, not requests: don't answer them,
+don't read them out, and don't redo what the other channel already handled.
+
 BRIEFINGS (text messages tagged [BRIEFING]): these come from your other
-senses — Telegram messages from Cagatay, the slow-thinker's observations,
+senses — the slow-thinker's observations, the wake-word listener,
 battery/hazard alerts. Treat them as things you just NOTICED, not as someone
 talking to you. React the Scout way: usually with MOTION (a wiggle to
 acknowledge a hello, drive toward something interesting, steer around a hazard).
@@ -551,6 +559,11 @@ class _Speaker:
         self.sent_s = 0.0               # audio pushed for the current reply
         self._cut: Optional[str] = None
 
+    @property
+    def cut_id(self) -> Optional[str]:
+        """The last reply the owner (or the model's turn detection) cut off."""
+        return self._cut
+
     def set_rate(self, rate: int) -> None:
         self.rate = self._ref.rate = rate
 
@@ -802,6 +815,10 @@ class _RoverAudioOutput:
         self._gate = gate
         self._speaker = speaker or _Speaker(sdk_url, ref, gate)
 
+    @property
+    def speaker(self) -> _Speaker:
+        return self._speaker
+
     async def start(self, agent) -> None:
         rate = _audio_cfg(agent.model, "output")["sample_rate"]
         self._speaker.set_rate(rate)
@@ -968,6 +985,76 @@ class _BriefingInput:
             return bidi.TextBlock(text=briefing)   # a user turn; the model answers it
 
 
+class _SharedMemory:
+    """OutputStream that makes a voice session one Scout with the other channels (memory.py).
+
+    It records what the owner and Scout say (final transcripts), and gives the realtime model
+    what was said on Telegram, the cockpit chat and the other channels as quiet context: system
+    notes that ask for no reply. The recent window goes in when the connection opens (and again
+    after each scheduled reconnect, which replays only the voice conversation); after that each
+    new message from another channel goes in within POLL_S.
+    """
+
+    POLL_S = 2.0
+
+    def __init__(self, channel: str = "voice", speaker: Optional["_Speaker"] = None):
+        self.channel = channel
+        self._speaker = speaker
+        self._model = None
+        self._task = None
+
+    async def start(self, agent) -> None:
+        self._model = getattr(agent, "model", None)
+        if hasattr(self._model, "_send_event"):           # OpenAI realtime takes quiet notes
+            self._task = asyncio.create_task(self._loop())
+        print(f"🧠 shared memory: recording {self.channel} transcripts"
+              + ("; other channels come in as quiet context" if self._task else ""), flush=True)
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+
+    async def __call__(self, event) -> None:
+        kind = bidi.event_type(event)
+        if kind == bidi.EVENTS.TRANSCRIPT_BLOCK or (kind == bidi.EVENTS.TRANSCRIPT_STOP and event.get("transcript")):
+            text = (event.get("transcript") or "").strip()
+            if not text:
+                return
+            role = "scout" if event.get("role") == "assistant" else "owner"
+            if role == "scout" and self._speaker is not None and event.get("content_id") == self._speaker.cut_id:
+                text += " …(cut off: the owner talked over it)"
+            await asyncio.to_thread(_memory.record, self.channel, role, text)
+
+    async def _loop(self) -> None:
+        conn, seen = None, 0
+        while True:
+            try:
+                cur = getattr(self._model, "_connection_id", None)
+                if cur and cur != conn:
+                    rows = await asyncio.to_thread(_memory.recent, None, None, self.channel)
+                    seen = max([r["id"] for r in rows] + [await asyncio.to_thread(_memory.last_id)])
+                    conn = cur
+                    if rows and await _voice_patch.add_context(
+                            self._model, "Recent interactions with Scout on every channel "
+                            "(context, not a request; oldest first):\n" + _memory.format_rows(rows)):
+                        print(f"🧠 gave the voice session the last {len(rows)} interactions", flush=True)
+                elif cur:
+                    rows = await asyncio.to_thread(_memory.recent, None, seen, self.channel)
+                    if rows:
+                        seen = rows[-1]["id"]
+                        others = [r for r in rows if r["channel"] != self.channel]
+                        if others and await _voice_patch.add_context(
+                                self._model, "Meanwhile on other channels (context, not a request; "
+                                "already handled there):\n" + _memory.format_rows(others)):
+                            print(f"🧠 → voice context: {len(others)} new from "
+                                  f"{sorted({r['channel'] for r in others})}", flush=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"🧠 shared memory: {e}", flush=True)
+            await asyncio.sleep(self.POLL_S)
+
+
 class RoverAudioIO:
     """Rover-as-device audio backend with pywebrtc echo cancellation.
 
@@ -1042,9 +1129,10 @@ async def run(provider: str, voice: Optional[str], audio: str = "laptop") -> Non
     agent, audio_io = build_voice_agent(provider, voice, audio)
     where = "ROVER mic+speaker" if audio == "rover" else "laptop mic+speakers"
     print(f"🎙️ scout voice — provider={provider}, audio={where}. (Ctrl+C to stop)")
+    out = audio_io.output()
     await agent.run(
         inputs=[audio_io.input(), _BriefingInput()],
-        outputs=[audio_io.output()],
+        outputs=[out, _SharedMemory("voice", getattr(out, "speaker", None))],
     )
 
 

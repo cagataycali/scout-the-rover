@@ -118,7 +118,7 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 
 | variable | default | read by | purpose |
 |---|---|---|---|
-| `SCOUT_PERSONA` | *(unset)* | `tools/_drive_engine.py`, `tools/_rover_common.py` | Which persona this process is (`thinker`, `voice`, `telegram`, `dashboard`…) — the thinker drive gate keys on it. |
+| `SCOUT_PERSONA` | *(unset)* | `memory.py`, `tools/_drive_engine.py`, `tools/_rover_common.py` | Which persona this process is (`thinker`, `voice`, `telegram`, `dashboard`…) — the thinker drive gate keys on it. |
 | `SCOUT_PERSONA_FLAGS` | `.memory/personas.json` | `tools/persona_flags.py` | Path of the shared flags file (`.memory/personas.json`: `thinker_drive`, `recording`). |
 | `SCOUT_REPO` | `Path(__file__).resolve().parent.parent` | `deploy/scout_supervisor.py` | Supervisor: the compose project directory it runs `docker compose` in. |
 | `SCOUT_SUPERVISOR_DIR` | `REPO / '.supervisor'` | `deploy/scout_supervisor.py` | Supervisor: where the socket and `audit.log` live (default `<repo>/.supervisor`). |
@@ -260,10 +260,10 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 
 | variable | default | read by | purpose |
 |---|---|---|---|
-| `SCOUT_MEMORY_DIR` | `.scout_memory` | `memory.py`, `tools/rover_memory.py` | Directory of the shared SQLite brain (`.scout_memory` locally, `.memory` in compose). |
-| `SCOUT_MEMORY_PROMPT_MAX` | `1000` | `memory.py` | Max chars of recalled memory injected into the system prompt. |
-| `SCOUT_MEMORY_RECALL_TURNS` | `8` | `memory.py` | How many recent turns to recall. |
-| `SCOUT_MEMORY_REPLY_MAX` | `1500` | `memory.py` | Max chars of a reply stored per turn. |
+| `SCOUT_MEMORY_DIR` | `.scout_memory` | `memory.py`, `tools/rover_memory.py` | Where the shared interaction memory lives (`.memory`, mounted in every container): `interactions.sqlite`, the one window of what was said on voice, Telegram, the cockpit, the CLI and fleet relays. |
+| `SCOUT_MEMORY_PROMPT_MAX` | `1000` | `memory.py` | Max chars of an owner message kept in the shared memory (1000). |
+| `SCOUT_MEMORY_RECALL_TURNS` | `8` | `memory.py` | How many recent exchanges, across every channel, each persona gets in its prompt (8). |
+| `SCOUT_MEMORY_REPLY_MAX` | `1500` | `memory.py` | Max chars of a Scout reply kept in the shared memory (1500). |
 
 ### Other
 

@@ -47,7 +47,6 @@ from tools import tiny_mcp  # fleet bridge (tiny.technology MCP) — OFF unless 
 from tools.rover_state import rover_state as _rover_state_tool, rover_speak as _rover_speak_tool
 from tools.rover_camera import rover_see as _rover_see_tool
 from tools.rover_motion import rover_lamp as _rover_lamp_tool, rover_stop as _rover_stop_tool
-from tools.voice_bridge import push as voice_push
 from tools.telegram import (
     listen as telegram_listen,
     format_history_for_prompt,
@@ -83,7 +82,7 @@ Telegram-specific behavior:
 ## Recent telegram history with @{username}
 {history}
 """
-    return f"{_memory.recall_block()}\n{live_state_block()}\n{BASE_PROMPT}\n{extra}"
+    return f"{_memory.recall_block(channel='telegram')}\n{live_state_block()}\n{BASE_PROMPT}\n{extra}"
 
 
 def build_agent_for_chat(chat_id: str, username: str) -> Agent:
@@ -266,11 +265,8 @@ def handle_message(msg: dict) -> None:
         return
 
     try:
-        # Relay to voice agent: operator is talking via Telegram, Scout should hear it
-        try:
-            voice_push("telegram", f"@{username}: {text}", importance=1)
-        except Exception as _e:
-            print(f"🌉 voice_bridge push skipped: {_e}", flush=True)
+        # The message is already in the shared memory (tools/telegram.record_message), so the
+        # voice session gets it as quiet context; it is not pushed as a briefing to answer.
         agent = build_agent_for_chat(chat_id, username)
         # Wrap the input with live camera frames (same as agent.py REPL).
         prompt = f"@{username} (telegram): {text}"
@@ -279,11 +275,7 @@ def handle_message(msg: dict) -> None:
         try:
             _result = agent(build_turn_input(prompt, camera="both"))
         finally:
-            _auto_recorder.end_turn()
-            try:
-                _memory.record_turn(prompt, _result)
-            except Exception as e:
-                print(f"🧠 memory: skipped ({e})", flush=True)
+            _auto_recorder.end_turn()   # both sides reach memory through record_message
 
         # Belt-and-suspenders: if the agent forgot to call telegram tool,
         # send the final text via Telegram so the operator gets a reply.

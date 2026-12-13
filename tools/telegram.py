@@ -81,6 +81,11 @@ def record_message(chat_id: str | int, role: str, text: str,
     )
     c.commit()
     c.close()
+    try:   # one Scout: every persona sees what was said on Telegram (memory.py)
+        import memory as _memory
+        _memory.record("telegram", "scout" if role == "assistant" else "owner", text)
+    except Exception:
+        pass
 
 
 def get_history(chat_id: str | int, limit: int = HISTORY_LIMIT) -> List[Dict]:

@@ -59,4 +59,4 @@ Telegram bot — rich set of actions.
 
 chat_id falls back to TELEGRAM_DEFAULT_CHAT_ID if omitted.
 
-<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/telegram.py#L135">tools/telegram.py:135</a></small>
+<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/telegram.py#L140">tools/telegram.py:140</a></small>

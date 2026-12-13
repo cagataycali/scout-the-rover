@@ -1,6 +1,6 @@
 ---
 title: Voice
-description: "Talk to the robot, and it answers from the robot: a realtime voice persona on the rover's own mic and speaker, with echo cancellation, barge-in and a briefing channel."
+description: "Talk to the robot, and it answers from the robot: a realtime voice persona on the rover's own mic and speaker, with echo cancellation, barge-in, and one shared memory with Telegram and the cockpit."
 ---
 
 # Voice
@@ -87,6 +87,19 @@ recorder and `rover_watch` hear the room without scout's own voice. When voice s
 
 If the mic goes silent — exact zeros, which a real room never produces — the voice agent re-claims the capture after
 `VOICE_MIC_RESTART_S` (1.5 s) and logs `🎤 rover mic is back` when sound returns.
+
+## One Scout on every channel
+
+Voice, Telegram, the cockpit chat, the cockpit's browser voice, the CLI and fleet relays all write to one shared memory
+(`memory.py`, `.memory/interactions.sqlite`): the owner's words when they arrive, Scout's reply when it is done, and on voice
+the final transcripts on both sides (a reply cut off by a barge-in is marked as such). Every text persona gets the last
+`SCOUT_MEMORY_RECALL_TURNS` (8) exchanges from every channel at the top of its prompt.
+
+The voice session gets the same window as a quiet **system note** when its connection opens (and again after each scheduled
+reconnect), then each new message from another channel within 2 s: context, not a turn, so the model does not answer it and
+does not redo what Telegram or the cockpit already handled. Ask it out loud "did you get my message?" and it knows. Before
+this, Telegram messages reached voice as briefings that the model answered, and could act on, a second time; and each
+container kept its "persistent" memory in an unmounted folder that vanished with the container.
 
 ## Other personas can whisper to it
 

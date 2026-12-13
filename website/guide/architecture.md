@@ -70,10 +70,12 @@ also answers SMS through `phone_channel.py`. Faces differ only in their persona 
 - **The prompt carries live state.** Every text face rebuilds it each turn with recent memory and live telemetry (battery,
   GPS, IMU, lamp). The cockpit and the REPL also add the room map, the estimated pose and the names of the latest detections,
   so the agent does not waste tool calls asking where it is. Telegram and the thinker add only memory and telemetry; voice keeps
-  a fixed prompt and uses its tools.
+  a fixed prompt, uses its tools, and receives the shared memory as it changes.
 - **Real vision.** `rover_see` returns image blocks, so the model looks at the pixels itself; `rover_watch` hands a clip with
   sound to a video model ([Vision & watch](../perception.md)).
-- **One memory.** `memory.py` keeps turns, observations and reflections in `.memory/` (SQLite), shared by every persona.
+- **One memory.** `memory.py` keeps what was said on every channel (voice, Telegram, cockpit, CLI, fleet) in one SQLite window in
+  `.memory/`, shared by every container; each persona's prompt starts with the last exchanges from all of them, and the voice
+  session gets them as quiet context ([One Scout on every channel](../voice.md#one-scout-on-every-channel)).
 - **Any model.** `model_provider.py` picks the text model per build — Bedrock by default, OpenAI with one setting
   ([Models & providers](models.md)).
 
