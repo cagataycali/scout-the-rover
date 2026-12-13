@@ -1,22 +1,22 @@
-"""👁️ yolo_detector — live object detection on the MediaHub video stream,
-annotated INTO the dataset episode (aligned sidecar).
+"""👁️ yolo_detector — live object detection on the MediaHub video stream, logged with time.
 
 Subscribes to the MediaHub 'front' (and optionally 'rear') stream, runs an
-Ultralytics YOLO model on each frame, and — when the recorder is actively
-recording an episode — writes per-frame detections to a sidecar aligned with
-the LeRobot dataset:
+Ultralytics YOLO model (or LocateAnything) on each frame, and:
 
-    <dataset_root>/detections/episode_<NNNNNN>.jsonl
-        {"frame": <idx>, "ts": <capt_ts>, "cam": "front",
-         "dets": [{"cls": "person", "conf": 0.91, "xyxy": [..]}, ...]}
+  * publishes each result to the hub's 'detections' stream, so the agents' prompts
+    can say what is in view right now (media_client.latest_detections());
+  * appends it to the detection log (tools/detection_log.py, .memory/detections.sqlite)
+    with the frame's capture time. When an episode stops, the recorder that owns it
+    exports that episode's detections next to its parquet:
 
-This gives PARALLEL, time-aligned data from the SAME captured frame the
-recorder writes to the episode video — no extra SDK round-trips, no drift.
-Detections can later be merged into training as an auxiliary supervision
-signal (open-vocab grounding, affordance, safety masking, etc.).
+        <dataset_root>/detections/episode_<NNNNNN>.jsonl
+            {"frame": <idx>, "t": <s into episode>, "ts": <capture ts>, "cam": "front",
+             "backend": "yolo", "dets": [{"cls": "person", "conf": 0.91, "xyxy": [..]}, ...]}
 
-It also exposes the latest detections in-process (get_detector().latest) so
-the agent / dashboard can show "what YOLO sees right now".
+Detections come from the same frames the recorder writes to the episode video, so
+they line up by time without extra SDK round-trips.
+
+It also exposes the latest detections in-process (get_detector().latest).
 
 Env:
   MEDIA_HUB_URL / ROVER_SDK_URL    media source (via media_client)
@@ -29,13 +29,11 @@ Env:
 """
 from __future__ import annotations
 
-import json
 import os
 import signal
 import threading
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import media_client as mc
@@ -57,15 +55,6 @@ LOCATE_MODEL = os.getenv("LOCATE_MODEL", "nvidia/LocateAnything-3B")
 
 def _now() -> str:
     return datetime.now().strftime("%H:%M:%S")
-
-
-def _recorder_status() -> Optional[dict]:
-    """Best-effort: ask the recorder engine if it's recording + where."""
-    try:
-        from tools._recorder_engine import get_engine
-        return get_engine().status()
-    except Exception:
-        return None
 
 
 
@@ -107,8 +96,7 @@ class YoloDetector:
         self._stop = threading.Event()
         self._frame_no = 0
         self.latest: Dict[str, Any] = {}      # cam -> last detections list
-        self._jsonl_paths: Dict[str, Path] = {}
-        self._open_episode: Optional[int] = None
+        self._log = None                      # tools.detection_log.DetectionLog, opened in start()
 
     def _load(self) -> bool:
         try:
@@ -190,6 +178,12 @@ class YoloDetector:
             if not self._load():
                 print(f"[{_now()}] 👁️ detector disabled (no model)", flush=True)
                 return self
+        try:
+            from tools.detection_log import DetectionLog, db_path
+            self._log = DetectionLog()
+            print(f"[{_now()}] 👁️ logging detections with time to {db_path()}", flush=True)
+        except Exception as e:
+            print(f"[{_now()}] 👁️ detection log unavailable ({e}); live stream only", flush=True)
         cams = ["front", "rear"] if YOLO_CAMERA == "both" else [YOLO_CAMERA]
         for cam in cams:
             self._subs.append(mc.subscribe(cam, (lambda c: (lambda s: self._on_frame(c, s)))(cam)))
@@ -238,9 +232,8 @@ class YoloDetector:
                 pass
         self.latest[cam] = {"ts": sample.get("ts"), "dets": dets, "n": len(dets)}
         self._publish_detections(cam, sample.get("ts"), dets)
-
-        # Align into the dataset episode if recording.
-        self._write_aligned(cam, sample, dets)
+        if self._log is not None:             # with the frame's capture time; episodes export it at stop
+            self._log.record(cam, sample.get("ts"), dets, backend=getattr(self, "backend_name", "yolo"))
 
     def _publish_detections(self, cam, ts, dets):
         """Push detections to the hub 'detections' stream so OTHER containers
@@ -249,28 +242,6 @@ class YoloDetector:
             mc.publish_detections({"cam": cam, "ts": ts,
                                    "backend": getattr(self, 'backend_name', 'yolo'),
                                    "dets": dets})
-        except Exception:
-            pass
-
-    def _write_aligned(self, cam: str, sample: dict, dets: list) -> None:
-        st = _recorder_status()
-        if not st or not st.get("recording"):
-            self._open_episode = None
-            return
-        ep = st.get("current_episode")
-        frame_idx = st.get("current_frames", 0)
-        root = st.get("dataset_root")
-        if ep is None or not root:
-            return
-        det_dir = Path(root) / "detections"
-        try:
-            det_dir.mkdir(parents=True, exist_ok=True)
-            path = det_dir / f"episode_{int(ep):06d}.jsonl"
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(json.dumps({
-                    "frame": frame_idx, "ts": sample.get("ts"),
-                    "cam": cam, "dets": dets,
-                }) + "\n")
         except Exception:
             pass
 
@@ -306,7 +277,8 @@ def main() -> None:
     while not stop["flag"]:
         time.sleep(0.5)
         if time.time() - last_print > 5 and det.latest:
-            print(f"[{_now()}] {latest_context()}", flush=True)
+            logged = f" · logged {det._log.written} (unchanged {det._log.skipped})" if det._log else ""
+            print(f"[{_now()}] {latest_context()}{logged}", flush=True)
             last_print = time.time()
     det.stop()
     print("👁️ yolo_detector stopped")

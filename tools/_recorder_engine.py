@@ -688,9 +688,20 @@ class RecorderEngine:
             _ecot.export_episode(_ecot_ep, repo_dir=str(_root), write=True)
         except Exception as _e:
             logger.debug(f"ecot auto-export skipped: {_e}")
+
+        # ── Detections: what the camera models saw during the episode, with time, from the
+        #    shared detection log (yolo_detector.py writes it) into this dataset. ──
+        det_path = None
+        try:
+            from .detection_log import export_episode as _export_dets
+            det_path = _export_dets(self._dataset_root(), self._episode_idx, self._episode_start_ts,
+                                    self._episode_start_ts + duration, float(self.fps))
+        except Exception as _e:
+            logger.debug(f"detection export skipped: {_e}")
         return {
             "ok": True,
             "episode_index": self._episode_idx,
+            "detections_path": str(det_path) if det_path else None,
             "frames": frames,
             "duration_s": round(duration, 2),
             "audio_path": str(wav_path) if wav_path else None,

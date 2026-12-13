@@ -41,12 +41,13 @@ datasets/scout__earth-rover-mini-YYYYMMDD/<persona>/
 ├── data/chunk-000/file-000.parquet            # one file per sealed episode
 ├── videos/observation.images.front/chunk-000/file-000.mp4
 ├── reasoning/events.sqlite                    # ECoT: prompt → tool calls → results, frame_index = round((ts - t0) * fps)
-└── detections/episode_000000.jsonl            # YOLO per frame: {frame, ts, cam, dets:[{cls, conf, xyxy}]}
+└── detections/episode_000000.jsonl            # detections: {frame, t, ts, cam, backend, dets:[{cls, conf, xyxy}]}
 ```
 
 - **ECoT** (`tools/reasoning_log.py`, `tools/ecot_export.py`) binds every reasoning step to the video spine; the export to
   🤗 [`cagataydev/scout-earthrover-ecot`](https://huggingface.co/datasets/cagataydev/scout-earthrover-ecot) flattens it.
-- **Detections** (`yolo_detector.py`) are keyed by the recorder's frame index — same captured frame, no drift.
+- **Detections** (`yolo_detector.py`) carry the frame's wall-clock `ts` and, in the episode export, the episode `frame` and
+  `t`. A row holds until the next row for the same camera (an unchanged scene is logged every 10 s, not every frame).
 - **Merging** — `tools/merge_datasets.py` folds per-persona datasets into a daily corpus; `tools/dataset_index.py` lists them for
   the cockpit and the agent prompt (`SCOUT_INJECT_DATASETS`).
 

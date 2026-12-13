@@ -145,6 +145,8 @@ NOTES = {
     "YOLO_DEVICE": "`cuda` · `cpu` · `auto`.",
     "YOLO_CAMERA": "`front` · `rear` · `both`.",
     "DET_BACKEND": "`yolo` (default) or `locate` (NVIDIA LocateAnything-3B open-vocabulary grounding).",
+    "SCOUT_DETECTIONS_DB": "Where the detection log lives (`.memory/detections.sqlite`): every detection with its frame's time, shared by all containers; each episode exports its part as `detections/episode_N.jsonl`.",
+    "SCOUT_DETECTIONS_KEEP_DAYS": "Days of the detection log to keep (14); episode exports are kept with their dataset.",
     "LOCATE_MODEL": "HF id for the locate backend.",
     "LOCATE_QUERY": "Natural-language grounding query for the locate backend (`person. chair. sofa. …`).",
     "LOCATE_ATTN": "Attention implementation for LocateAnything (`sdpa`).",
@@ -244,7 +246,7 @@ GROUPS: dict[str, str] = {
 for _n in NOTES:
     if _n.startswith("LISTENER_"):
         GROUPS.setdefault(_n, "Voice")
-    if _n.startswith("COSMOS_") or _n.startswith("LOCATE_") or _n.startswith("YOLO_") or _n.startswith("MEDIA_HUB") or _n == "DET_BACKEND":
+    if _n.startswith("COSMOS_") or _n.startswith("LOCATE_") or _n.startswith("YOLO_") or _n.startswith("MEDIA_HUB") or _n in ("DET_BACKEND", "SCOUT_DETECTIONS_DB", "SCOUT_DETECTIONS_KEEP_DAYS"):
         GROUPS.setdefault(_n, "Perception")
     if _n.startswith("HOLOGRAM_"):
         GROUPS.setdefault(_n, "Phone")

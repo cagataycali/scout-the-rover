@@ -87,15 +87,24 @@ out to be 180° — is in the [field notes](notes/2026-12-11-wifi-latency-and-wa
 ## Detect — YOLO beside every episode
 
 `yolo_detector.py` (the `yolo` service) subscribes to the hub's front stream and runs an Ultralytics model on every
-`YOLO_EVERY_N`th frame (`YOLO_MODEL=yolov8n.pt`, `YOLO_CONF=0.35`). While an episode is recording it writes one line per frame
-to `<dataset>/detections/episode_NNNNNN.jsonl`, keyed by the recorder's frame index:
+`YOLO_EVERY_N`th frame (`YOLO_MODEL=yolov8n.pt`, `YOLO_CONF=0.35`). Each result goes two places:
+
+- the hub's `detections` stream, which feeds the LIVE PERCEPTION block of every persona's prompt;
+- the **detection log**, `.memory/detections.sqlite` (`SCOUT_DETECTIONS_DB`), with the capture time of the frame, the
+  camera, the backend, the boxes and how long inference took. A scene that doesn't change is logged once and then every
+  10 s, so a parked rover doesn't fill the disk; `SCOUT_DETECTIONS_KEEP_DAYS` (14) bounds it.
+
+When an episode stops, the recorder that owns it copies that stretch of the log into the dataset as
+`<dataset>/detections/episode_NNNNNN.jsonl`, one row per detection on the episode's own frame clock:
 
 ```json
-{"frame": 143, "ts": 1758000000.12, "cam": "front",
+{"frame": 143, "t": 14.3, "ts": 1758000000.12, "cam": "front", "backend": "yolo",
  "dets": [{"cls": "person", "conf": 0.91, "xyxy": [212, 88, 401, 470]}]}
 ```
 
-A detection therefore joins to the exact video frame, state row and reasoning step. `DET_BACKEND=locate` swaps YOLO for
+The first row is the scene already in view when the episode started (frame 0). A row holds until the next one for the same
+camera, so a detection joins to its video frames, state rows and reasoning steps by frame index. Before this, the detector
+looked for a recorder in its own container, found none, and never wrote a file. `DET_BACKEND=locate` swaps YOLO for
 NVIDIA's open-vocabulary Locate Anything ([notes](notes/locate-anything.md)).
 
 ## Where am I — room map and pose

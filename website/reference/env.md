@@ -154,6 +154,8 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `MEDIA_HUB_WATCH_SECONDS` | `30` | `media_hub.py` | Short-term memory for `rover_watch`: seconds of front/rear/mic the hub keeps in RAM (30; `0` = off). |
 | `SCOUT_ANG_SPEED_MAX` | `1.20` | `tools/rover_pose.py` | Dead reckoning: rad/s at `angular=1.0` (1.20). |
 | `SCOUT_CAL_FILE` | `str(Path(__file__).resolve().parent.parent / '.scout_calibration.json')` | `tools/rover_pose.py` | Where speed calibration is persisted. |
+| `SCOUT_DETECTIONS_DB` | *(unset)* | `tools/detection_log.py` | Where the detection log lives (`.memory/detections.sqlite`): every detection with its frame's time, shared by all containers; each episode exports its part as `detections/episode_N.jsonl`. |
+| `SCOUT_DETECTIONS_KEEP_DAYS` | `14` | `tools/detection_log.py` | Days of the detection log to keep (14); episode exports are kept with their dataset. |
 | `SCOUT_ENABLE_COSMOS` | `auto` | `tools/rover_cosmos.py` | `1`/`0` force the Cosmos tools on/off; `auto` = present when the package imports (GPU stack). Slim pins `0`. |
 | `SCOUT_IMU_YAW_TRUST` | `0.15` | `tools/rover_pose.py` | Dead reckoning: complementary-filter weight of IMU yaw (0 = ignore, 1 = trust fully). |
 | `SCOUT_LIN_SPEED_MAX` | `0.35` | `tools/rover_pose.py` | Dead reckoning: m/s at `linear=1.0` (0.35). |
@@ -277,5 +279,5 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `HOLOGRAM_PUBLIC_MODE` | *(unset)* | `phone_channel.py` | `chat` (default): other senders get a tool-less chat reply; `ignore`: logged, no reply. |
 | `HOLOGRAM_WEBHOOK_SECRET` | *(unset)* | `phone_channel.py` | Path secret of the Hologram Alert target `POST /hooks/hologram/<secret>` (404 without it). |
 
-_192 variables, scanned from every `os.getenv` / `os.environ` in the repo._
+_194 variables, scanned from every `os.getenv` / `os.environ` in the repo._
 <!-- /gen:env -->
