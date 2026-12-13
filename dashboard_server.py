@@ -431,6 +431,8 @@ def _run_turn_blocking(prompt: str, q: "queue.Queue[dict]") -> None:
                 a.system_prompt = (
                     f"{_memory.recall_block()}\n"
                     f"{scout_agent.live_state_block()}\n"
+                    f"{scout_agent.spatial_block()}\n"       # room map + estimated pose
+                    f"{scout_agent.perception_block()}\n"    # what YOLO sees right now
                     f"{_get_active_prompt()}"
                     + __import__("tools.tiny_mcp", fromlist=["x"]).prompt_block("dashboard")
                 )
@@ -810,7 +812,8 @@ async def api_chat(request: Request):
         with _agent_busy:
             a = scout_agent.build_agent(persona="fleet", fleet=True)
             a.system_prompt = (
-                f"{_memory.recall_block()}\n{scout_agent.live_state_block()}\n{_get_active_prompt()}\n\n"
+                f"{_memory.recall_block()}\n{scout_agent.live_state_block()}\n"
+                f"{scout_agent.spatial_block()}\n{scout_agent.perception_block()}\n{_get_active_prompt()}\n\n"
                 "This request was relayed from another of the owner\x27s devices via tiny.technology; "
                 "answer it directly and briefly (1-3 sentences)."
             )

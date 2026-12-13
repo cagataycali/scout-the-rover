@@ -109,8 +109,7 @@ GPS is useless indoors, so scout uses two cheap signals instead:
   room's frame, so the agent can say *"I'm near the sofa"*. After 30 minutes or 8 m of driving (`SCOUT_POSE_DRIFT_BUDGET_M`) it
   marks itself stale and asks to be re-seeded.
 
-Both go into the system prompt whenever an agent is built and on every REPL turn; the cockpit's per-turn refresh currently
-adds only memory and telemetry. The [Autonomy](autonomy.md) work turns the same scans into a simulator.
+Both are refreshed in the system prompt on every cockpit and REPL turn. The [Autonomy](autonomy.md) work turns the same scans into a simulator.
 
 ## Ideas and extras
 

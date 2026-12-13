@@ -67,9 +67,10 @@ also answers SMS through `phone_channel.py`. Faces differ only in their persona 
 
 ### Brain
 
-- **The prompt carries live state.** It is rebuilt with recent memory and live telemetry (battery, GPS, IMU, lamp) every turn;
-  when an agent is built (and on every REPL turn) it also gets the room map, the estimated
-  pose, and the names of the latest detections. The agent does not waste tool calls asking where it is.
+- **The prompt carries live state.** Every text face rebuilds it each turn with recent memory and live telemetry (battery,
+  GPS, IMU, lamp). The cockpit and the REPL also add the room map, the estimated pose and the names of the latest detections,
+  so the agent does not waste tool calls asking where it is. Telegram and the thinker add only memory and telemetry; voice keeps
+  a fixed prompt and uses its tools.
 - **Real vision.** `rover_see` returns image blocks, so the model looks at the pixels itself; `rover_watch` hands a clip with
   sound to a video model ([Vision & watch](../perception.md)).
 - **One memory.** `memory.py` keeps turns, observations and reflections in `.memory/` (SQLite), shared by every persona.
