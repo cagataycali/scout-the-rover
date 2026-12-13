@@ -1,27 +1,27 @@
-"""🛣️ Earth Rover navigation — batch sequence of move commands.
+"""🛣️ Earth Rover navigation — a whole route in one call, driven without stops in between.
 
-One tool call → many move steps. Massively reduces tool-call overhead
-on longer journeys (room loops, hallway traversals, multi-segment paths).
+One tool call → many segments. The plan goes to the drive engine (tools/_drive_engine.py) and the
+call returns at once while the rover drives it: segments flow into each other with no stop
+between them (a "pause" step is an intentional stop), and the rover stops once at the end.
+wait=True blocks until the route is done, with optional camera looks along the way.
 
-Safety model (inherits from rover_move):
-  * Each step's linear/angular clamped to [-1, 1]
-  * Each step auto-stops at end of its duration window
-  * Final auto-stop after the whole sequence
-  * Optional `look_every_n_steps` returns camera frames mid-sequence
-    so the agent can re-evaluate before continuing
-  * Any exception → emergency stop, abort remaining steps
-  * Per-step `stop_on_error` (default True) halts sequence on failure
+Safety model (shared with rover_move):
+  * every step's linear/angular clamped to [-1, 1], duration 0.1-10 s, at most 32 steps
+  * every /control frame goes through sdk_post (owner STOP, thinker switch); a refusal clears
+    the rest of the route
+  * a newer motion command replaces the route; rover_stop halts at once
 """
 from __future__ import annotations
 
 import logging
+import math
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from strands import tool
 
-from ._rover_common import error_result, ok_result, sdk_get, b64_to_image_block, apply_turn_sign
-from .rover_pose import integrate_move
+from ._drive_engine import ENGINE, MAX_SEGMENTS, Segment
+from ._rover_common import b64_to_image_block, error_result, ok_result, sdk_get
 
 logger = logging.getLogger(__name__)
 
@@ -53,39 +53,39 @@ def _speed_scale(speed) -> float:
     return SPEED_PRESETS.get(key, SPEED_PRESETS[DEFAULT_SPEED])
 
 
-def _send_control(linear: float, angular: float) -> None:
-    """Send a single /control frame. Raises on non-200."""
-    from ._rover_common import sdk_post
-    # Correct physical turn direction at the wire; keep agent's intended value
-    # in ACTION_STATE for the recorder.
-    wire_angular = apply_turn_sign(angular)
-    resp = sdk_post("/control", json={"command": {"linear": linear, "angular": wire_angular}})
-    if resp.status_code != 200:
-        raise RuntimeError(f"/control HTTP {resp.status_code}: {resp.text[:200]}")
-    # Publish to shared ACTION_STATE so the recorder logs the agent's command.
-    from ._recorder_engine import ACTION_STATE
-    ACTION_STATE.set(linear, angular, source="agent")
+def build_segments(steps: Any) -> Tuple[List[Segment], List[str]]:
+    """Turn step dicts into engine segments. Returns (segments, problems).
 
-
-def _drive_step(linear: float, angular: float, duration: float) -> int:
-    """Run one timed step with continuous command frames. Returns frame count."""
-    deadline = time.time() + duration
-    sends = 0
-    while time.time() < deadline:
-        _send_control(linear, angular)
-        sends += 1
-        remaining = deadline - time.time()
-        if remaining > 0.4:
-            time.sleep(0.4)
-        elif remaining > 0:
-            time.sleep(remaining)
-    _send_control(0.0, 0.0)  # per-step auto-stop
-    # 🧭 feed executed segment into dead-reckoning pose estimate
-    try:
-        integrate_move(linear, angular, duration)
-    except Exception:
-        pass
-    return sends
+    A step may give raw linear/angular (full control), or a named/float "speed" that scales its
+    direction. A step's "pause" becomes a zero-velocity segment after it (an intentional stop).
+    """
+    if not isinstance(steps, list) or not steps:
+        return [], ["needs a non-empty 'steps' list"]
+    if len(steps) > MAX_SEGMENTS:
+        return [], [f"too many steps ({len(steps)}); cap at {MAX_SEGMENTS} per call"]
+    segs: List[Segment] = []
+    problems: List[str] = []
+    for idx, raw in enumerate(steps, start=1):
+        if not isinstance(raw, dict):
+            problems.append(f"step {idx} is not a dict")
+            continue
+        try:
+            raw_lin = float(raw.get("linear", 0.0))
+            raw_ang = float(raw.get("angular", 0.0))
+            if "speed" in raw and (raw_lin or raw_ang):      # direction scaled by a named speed
+                scale = _speed_scale(raw.get("speed"))
+                mag = math.hypot(raw_lin, raw_ang) or 1.0
+                lin, ang = (raw_lin / mag) * scale, (raw_ang / mag) * scale
+            else:
+                lin, ang = raw_lin, raw_ang
+            label = str(raw.get("label", "") or f"step {idx}")
+            segs.append(Segment.make(lin, ang, raw.get("duration", 1.0), label))
+            pause = max(0.0, min(5.0, float(raw.get("pause", 0.0) or 0.0)))
+            if pause > 0:
+                segs.append(Segment.make(0.0, 0.0, pause, f"pause after {label}"))
+        except (TypeError, ValueError) as e:
+            problems.append(f"step {idx}: {e}")
+    return segs[:MAX_SEGMENTS], problems
 
 
 def _grab_camera_frame(camera: str = "front") -> Optional[Dict[str, Any]]:
@@ -110,13 +110,13 @@ def rover_navigate(
     look_every_n_steps: int = 0,
     look_camera: str = "front",
     stop_on_error: bool = True,
+    wait: bool = False,
 ) -> Dict[str, Any]:
-    """Execute a batch sequence of move commands in ONE tool call.
+    """Drive a whole route in ONE call. Returns AT ONCE while the rover drives it.
 
-    Drastically reduces tool-call overhead for multi-segment journeys
-    (e.g. "go down hallway, turn right, continue 3m"). Each step is a
-    rover_move-equivalent that auto-stops at its end; the whole sequence
-    auto-stops cleanly after the last step.
+    Steps flow into each other without stopping (a "pause" step is an intentional stop) and the
+    rover stops once at the end. While it drives you can keep thinking, look with rover_see,
+    or send a new rover_move / rover_navigate — which replaces the rest of the route at once.
 
     Args:
         steps: List of step dicts. Each step:
@@ -129,136 +129,76 @@ def rover_navigate(
                                         #        step's linear/angular are treated as
                                         #        DIRECTION and scaled to this speed.
                 "duration": float,  # 0.1..10 seconds, default 1.0
-                "pause":    float,  # optional post-step idle (default 0)
+                "pause":    float,  # optional stop after the step (default 0)
                 "label":    str,    # optional human-readable name
             }
-        default_speed: Named speed ("crawl"/"slow"/"normal"/"fast"/"max") or a
-            0..1 float applied to any step that omits its own "speed". Lets the
-            agent pick a journey-wide pace (e.g. "crawl" through a cluttered room,
-            "fast" down a clear hallway) and override per-step as needed.
-            Steps that give raw linear/angular WITHOUT "speed" keep full manual
-            control (back-compat).
-        look_every_n_steps: If > 0, capture a camera frame every N steps
-            and inline it in the result so the agent can re-plan. 0 = off.
-        look_camera: "front" or "rear" — which camera for periodic looks.
-        stop_on_error: If True (default), abort remaining steps when one
-            fails. If False, log and continue.
+        default_speed: Kept for compatibility: give a step its own "speed" to scale it; steps
+            with raw linear/angular and no "speed" use those values as they are.
+        look_every_n_steps: With wait=True, capture a camera frame every N steps (0 = off).
+        look_camera: "front" or "rear" — camera for the looks and the AFTER frame.
+        stop_on_error: If True (default), refuse the whole route when a step is malformed.
+        wait: False (default) = return immediately. True = block until the route is done and
+            return the AFTER frame (plus any looks).
 
     Returns:
-        Dict with overall status, per-step log, total duration, and any
-        inlined camera frames.
+        Dict with status, the planned route, and camera frames when waiting.
 
     Example:
         rover_navigate(steps=[
-            {"linear": 0.4, "angular": 0.0, "duration": 2, "label": "fwd"},
-            {"linear": 0.0, "angular": 0.5, "duration": 1, "label": "turn left"},
-            {"linear": 0.4, "angular": 0.0, "duration": 2, "label": "fwd"},
-        ], look_every_n_steps=2)
+            {"linear": 0.8, "angular": 0.0, "duration": 3, "label": "down the hall"},
+            {"linear": 0.5, "angular": 0.7, "duration": 1.5, "label": "curve left"},
+            {"linear": 0.8, "angular": 0.0, "duration": 2, "label": "into the kitchen"},
+        ])
     """
-    if not isinstance(steps, list) or not steps:
-        return error_result("rover_navigate requires a non-empty 'steps' list.")
-    if len(steps) > 32:
-        return error_result(f"Too many steps ({len(steps)}); cap at 32 per call.")
+    from .rover_motion import SETTLE_S, gate_refusal, previous_problem
 
-    log_lines: List[str] = []
-    extra_content: List[Dict[str, Any]] = []
-    t_start = time.time()
-    completed = 0
-    aborted = False
-    abort_reason = ""
-
-    # Bookend: grab a BEFORE frame so the model has visual context for the journey.
-    _before = _grab_camera_frame(look_camera)
-    if _before:
-        extra_content.append({"text": "📷 BEFORE journey:"})
-        extra_content.append(_before)
-
+    segs, problems = build_segments(steps)
+    if problems and (stop_on_error or not segs):
+        return error_result("rover_navigate: " + "; ".join(problems))
+    moving = [s for s in segs if s.linear or s.angular]
+    refusal = gate_refusal(moving[0].linear, moving[0].angular) if moving else ""
+    if refusal:
+        return error_result(refusal)
+    note = previous_problem()
     try:
-        for idx, raw in enumerate(steps, start=1):
-            if not isinstance(raw, dict):
-                msg = f"Step {idx}: not a dict, skipping."
-                log_lines.append(f"⚠️  {msg}")
-                if stop_on_error:
-                    aborted = True
-                    abort_reason = msg
-                    break
-                continue
+        st = ENGINE.submit(segs, mode="replace")
+    except Exception as e:
+        return error_result(f"Route failed to start: {e}")
+    total = sum(s.duration for s in segs)
+    route = "\n".join(f"  {i}. {s.describe()}" for i, s in enumerate(segs, start=1))
+    skipped = f"\n(skipped: {'; '.join(problems)})" if problems else ""
 
-            # Speed handling: a step may give raw linear/angular (full control),
-            # OR a named/float "speed" that scales the direction. If "speed" is
-            # present, linear/angular are treated as direction (sign) and the
-            # preset sets the magnitude. Falls back to default_speed for the call.
-            step_speed = raw.get("speed", default_speed)
-            scale = _speed_scale(step_speed)
-            raw_lin = float(raw.get("linear", 0.0))
-            raw_ang = float(raw.get("angular", 0.0))
-            if "speed" in raw and (raw_lin or raw_ang):
-                # direction-only inputs scaled by the named speed
-                import math
-                mag = math.hypot(raw_lin, raw_ang) or 1.0
-                linear = _clamp((raw_lin / mag) * scale)
-                angular = _clamp((raw_ang / mag) * scale)
-            else:
-                linear = _clamp(raw_lin)
-                angular = _clamp(raw_ang)
-            duration = max(0.1, min(10.0, float(raw.get("duration", 1.0))))
-            pause = max(0.0, min(5.0, float(raw.get("pause", 0.0))))
-            label = str(raw.get("label", "")).strip()
-            tag = f" [{label}]" if label else ""
+    if not wait:
+        return ok_result(
+            f"🛣️ Driving a {len(segs)}-segment route ({total:.1f}s) — returning now, the wheels keep "
+            f"turning. A new rover_move / rover_navigate replaces the rest; rover_stop halts.\n{route}"
+            + skipped + note)
 
-            try:
-                frames = _drive_step(linear, angular, duration)
-                completed += 1
-                log_lines.append(
-                    f"✅ Step {idx}/{len(steps)}{tag}: "
-                    f"linear={linear:+.2f} angular={angular:+.2f} "
-                    f"for {duration}s ({frames} frames)"
-                )
-            except Exception as e:
-                msg = f"Step {idx}{tag} failed: {e}"
-                log_lines.append(f"❌ {msg}")
-                if stop_on_error:
-                    aborted = True
-                    abort_reason = msg
-                    break
-
-            if pause > 0:
-                time.sleep(pause)
-
-            # Periodic camera peek
-            if look_every_n_steps > 0 and idx % look_every_n_steps == 0 and idx < len(steps):
+    extra: List[Dict[str, Any]] = []
+    deadline = time.time() + total + 5.0
+    looked = 0
+    outcome = "timeout"
+    while time.time() < deadline:
+        outcome = ENGINE.wait_plan(st["gen"], timeout=0.2)
+        if outcome != "timeout":
+            break
+        if look_every_n_steps > 0:
+            s_now = ENGINE.status()
+            done = len(segs) - len(s_now["queued"]) - (1 if s_now["current"] else 0)
+            if done >= (looked + 1) * look_every_n_steps and done < len(segs):
+                looked = done // look_every_n_steps
                 frame = _grab_camera_frame(look_camera)
                 if frame:
-                    extra_content.append({"text": f"📷 Look after step {idx}:"})
-                    extra_content.append(frame)
-                    log_lines.append(f"📷 Captured {look_camera} frame after step {idx}")
-
-        # Final stop (defense in depth)
-        try:
-            _send_control(0.0, 0.0)
-        except Exception:
-            pass
-
-    except Exception as e:
-        try:
-            _send_control(0.0, 0.0)
-        except Exception:
-            pass
-        return error_result(f"Sequence aborted with error: {e}\n" + "\n".join(log_lines))
-
-    # Bookend: AFTER frame.
-    _after = _grab_camera_frame(look_camera)
-    if _after:
-        extra_content.append({"text": "📷 AFTER journey:"})
-        extra_content.append(_after)
-
-    elapsed = time.time() - t_start
-    summary = (
-        f"🛣️  rover_navigate: {completed}/{len(steps)} steps in {elapsed:.1f}s"
-        + (f" — ABORTED: {abort_reason}" if aborted else " — all clear, stopped.")
-    )
-    full_text = summary + "\n\n" + "\n".join(log_lines)
-
-    if aborted:
-        return error_result(full_text)
-    return ok_result(full_text, extra_content=extra_content or None)
+                    extra += [{"text": f"📷 Look after step {done}:"}, frame]
+    err = ENGINE.take_error()
+    if err:
+        return error_result(f"Route stopped early: {err}\n{route}" + note)
+    if outcome == "replaced":
+        return ok_result("Route was replaced by a newer motion command before it finished.\n" + route + note,
+                         extra_content=extra or None)
+    time.sleep(SETTLE_S)
+    after = _grab_camera_frame(look_camera)
+    if after:
+        extra += [{"text": "📷 AFTER the route (camera caught up):"}, after]
+    return ok_result(f"🛣️ Drove the {len(segs)}-segment route ({total:.1f}s), then stopped.\n{route}"
+                     + skipped + note, extra_content=extra or None)

@@ -10,11 +10,11 @@ description: "one call → a whole sequence of timed move steps (speed presets, 
 *one call → a whole sequence of timed move steps (speed presets, room loops); every /control frame still passes the thinker drive-off gate* — `tools/rover_navigate.py`, 1 tool.
 
 !!! abstract "From the module docstring"
-    🛣️ Earth Rover navigation — batch sequence of move commands.
+    🛣️ Earth Rover navigation — a whole route in one call, driven without stops in between.
 
 | tool | does |
 |---|---|
-| [`rover_navigate`](#rover_navigate) | Execute a batch sequence of move commands in ONE tool call. |
+| [`rover_navigate`](#rover_navigate) | Drive a whole route in ONE call. |
 
 ## `rover_navigate`
 
@@ -25,37 +25,37 @@ rover_navigate(
     look_every_n_steps: int = 0,
     look_camera: str = 'front',
     stop_on_error: bool = True,
+    wait: bool = False,
 ) -> Dict[str, Any]
 ```
 
-Execute a batch sequence of move commands in ONE tool call.
+Drive a whole route in ONE call. Returns AT ONCE while the rover drives it.
 
-Drastically reduces tool-call overhead for multi-segment journeys
-(e.g. "go down hallway, turn right, continue 3m"). Each step is a
-rover_move-equivalent that auto-stops at its end; the whole sequence
-auto-stops cleanly after the last step.
+Steps flow into each other without stopping (a "pause" step is an intentional stop) and the
+rover stops once at the end. While it drives you can keep thinking, look with rover_see,
+or send a new rover_move / rover_navigate — which replaces the rest of the route at once.
 
 | argument | meaning |
 |---|---|
-| `steps` | List of step dicts. Each step: { "linear":   float,  # -1..1 forward/back (or DIRECTION if speed given) "angular":  float,  # -1..1 turn (or DIRECTION if speed given) "speed":    str\|float,  # OPTIONAL named speed or 0..1 magnitude. # names: crawl(0.20) slow(0.35) normal(0.55) #        fast(0.80) max(1.00). When set, the #        step's linear/angular are treated as #        DIRECTION and scaled to this speed. "duration": float,  # 0.1..10 seconds, default 1.0 "pause":    float,  # optional post-step idle (default 0) "label":    str,    # optional human-readable name } |
-| `default_speed` | Named speed ("crawl"/"slow"/"normal"/"fast"/"max") or a 0..1 float applied to any step that omits its own "speed". Lets the agent pick a journey-wide pace (e.g. "crawl" through a cluttered room, "fast" down a clear hallway) and override per-step as needed. Steps that give raw linear/angular WITHOUT "speed" keep full manual control (back-compat). |
-| `look_every_n_steps` | If > 0, capture a camera frame every N steps and inline it in the result so the agent can re-plan. 0 = off. |
-| `look_camera` | "front" or "rear" — which camera for periodic looks. |
-| `stop_on_error` | If True (default), abort remaining steps when one fails. If False, log and continue. |
+| `steps` | List of step dicts. Each step: { "linear":   float,  # -1..1 forward/back (or DIRECTION if speed given) "angular":  float,  # -1..1 turn (or DIRECTION if speed given) "speed":    str\|float,  # OPTIONAL named speed or 0..1 magnitude. # names: crawl(0.20) slow(0.35) normal(0.55) #        fast(0.80) max(1.00). When set, the #        step's linear/angular are treated as #        DIRECTION and scaled to this speed. "duration": float,  # 0.1..10 seconds, default 1.0 "pause":    float,  # optional stop after the step (default 0) "label":    str,    # optional human-readable name } |
+| `default_speed` | Kept for compatibility: give a step its own "speed" to scale it; steps with raw linear/angular and no "speed" use those values as they are. |
+| `look_every_n_steps` | With wait=True, capture a camera frame every N steps (0 = off). |
+| `look_camera` | "front" or "rear" — camera for the looks and the AFTER frame. |
+| `stop_on_error` | If True (default), refuse the whole route when a step is malformed. |
+| `wait` | False (default) = return immediately. True = block until the route is done and return the AFTER frame (plus any looks). |
 
 **Returns**
 
-    Dict with overall status, per-step log, total duration, and any
-    inlined camera frames.
+    Dict with status, the planned route, and camera frames when waiting.
 
 **Examples**
 
 ```python
 rover_navigate(steps=[
-    {"linear": 0.4, "angular": 0.0, "duration": 2, "label": "fwd"},
-    {"linear": 0.0, "angular": 0.5, "duration": 1, "label": "turn left"},
-    {"linear": 0.4, "angular": 0.0, "duration": 2, "label": "fwd"},
-], look_every_n_steps=2)
+    {"linear": 0.8, "angular": 0.0, "duration": 3, "label": "down the hall"},
+    {"linear": 0.5, "angular": 0.7, "duration": 1.5, "label": "curve left"},
+    {"linear": 0.8, "angular": 0.0, "duration": 2, "label": "into the kitchen"},
+])
 ```
 
 <small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_navigate.py#L107">tools/rover_navigate.py:107</a></small>

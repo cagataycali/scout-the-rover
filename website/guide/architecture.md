@@ -79,9 +79,12 @@ also answers SMS through `phone_channel.py`. Faces differ only in their persona 
 
 ### Body
 
-- **Safety in one place.** `rover_move` clamps to `[-1, 1]`, re-sends `/control` for the whole duration (the firmware wants a
-  continuous stream) and always stops afterwards, even when something throws. `rover_navigate` runs a sequence of steps;
-  `rover_async` streams from a background queue so the agent can keep thinking while it rolls.
+- **Motion never blocks the agent.** Every motion tool hands its plan to one drive engine per process
+  (`tools/_drive_engine.py`) and returns at once. The engine streams `/control` at 10 Hz (the firmware wants a continuous
+  stream), flows from one segment to the next without stopping, and stops once when the plan runs out. A newer command
+  replaces the plan seamlessly, so the agent steers while it thinks and talks. Clamps: `[-1, 1]`, 0.1–10 s per segment.
+- **Newest commander wins.** Each plan stamps `.memory/drive_lease.json`; an engine in another container that sees a newer
+  stamp — another persona, or the owner's joystick — drops its plan, so two drivers never fight over the wheels.
 - **Gates in the one function every motion goes through.** `_rover_common.sdk_post` refuses motion while the owner's STOP hold
   is active, and refuses the thinker's motion while *thinker drive* is off. Stop commands always pass.
 - **The media hub** reads cameras, mic and telemetry once and fans them out ([Vision & watch](../perception.md#the-media-hub)).

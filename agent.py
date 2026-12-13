@@ -12,6 +12,8 @@ Run:  python agent.py            # REPL
 from __future__ import annotations
 
 import os
+import threading
+import time
 import sys
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -47,8 +49,12 @@ HOW TO DRIVE:
   1. EVERY user turn starts with live front+rear frames in your input —
      you already see the world. Plan from those frames; don't waste a
      rover_see unless you need a fresh look between moves.
-  2. rover_move and rover_navigate return BEFORE/AFTER camera frames
-     inline — read the AFTER frame instead of calling rover_see again.
+  2. Motion tools return AT ONCE and the wheels keep turning while you
+     think, look and talk. Steer by sending the next rover_move whenever
+     you like: it replaces the current motion with no stop in between, so
+     the rover flows instead of stopping between thoughts. Look with
+     rover_see while moving; pass wait=True when you must see the result
+     before deciding (it returns the AFTER frame once the camera caught up).
   3. Commit to real moves: linear 0.5-1.0, angular 0.5-1.0, segments of
      several seconds, several legs per call (rover_navigate / rover_async).
      Don't creep in tiny steps and don't pause to ask permission.
@@ -72,20 +78,18 @@ Your toolset:
         what the move actually did ("am I through the door?", "what did I hit?").
         source='datasets/<day>/<agent>' (+ episode) watches a recorded episode.
         Takes ~5-15 s; for a plain "what do you see now", rover_see is instant.
-  rover_move(linear, angular, duration, capture)
-      → drive ONE segment, auto-stop, RETURN before+after frames inline
-      capture: 'front' (default), 'both', or 'off'
-  rover_navigate(steps, look_every_n_steps) → BATCH multiple move segments in ONE call
-                                  steps=[{linear,angular,duration,pause,label}, ...]
-                                  USE THIS for multi-segment journeys instead of N rover_move calls.
-  rover_stop()                   → emergency stop
-  rover_async(action, steps, priority) → ⚡ NON-BLOCKING motion queue.
-      action='queue' enqueues [{linear,angular,duration,label}] and RETURNS
-      INSTANTLY — wheels keep turning in the background while you look/think
-      and queue the next leg. This is the SMOOTH/FLUID way to move: pipeline
-      legs instead of blocking on each one. action='status' to check queue,
-      action='stop' to clear+halt. Use rover_move for a single
-      look-then-move step; use rover_async for fluid multi-leg motion.
+  rover_move(linear, angular, duration, wait=False, capture='auto')
+      → drive ONE segment; returns at once while the rover drives it. A new
+        rover_move replaces it seamlessly. wait=True blocks and returns the
+        AFTER frame once the camera has caught up.
+  rover_navigate(steps, wait=False, look_every_n_steps) → a whole route in ONE call,
+                                  steps=[{linear,angular,duration,speed,pause,label}, ...]
+                                  segments flow into each other without stopping.
+  rover_stop()                   → halt now and clear anything planned
+  rover_async(action, steps, priority) → ⚡ the motion queue: action='queue'
+      appends legs behind what is running (priority 'urgent' starts them now,
+      'interrupt' replaces everything), 'status' shows what is running,
+      'stop' clears and halts.
   room_map(action)               → 🗺️ your PRIOR world model from the RoomPlan
       scan (walls, rooms, furniture, doors). action='show'|'objects'|'rooms'.
       The map is also injected at the TOP of every turn — you already see it.
@@ -120,17 +124,17 @@ SPATIAL AWARENESS — you now have a room map + a position estimate:
     ALWAYS confirm against the live camera frames before committing a move.
   • If pose isn't seeded, ask the operator where you are, or match a camera
     view to the map and rover_pose(action='seed', ...).
-  • For fluid travel, queue legs with rover_async and re-check pose/camera
-    between queue calls instead of blocking on each rover_move.
+  • For fluid travel, keep the wheels turning: send the next leg while the
+    current one runs, and re-check pose/camera as you go.
 
-EFFICIENCY TIP: For any journey of >2 movements, use rover_navigate with all
-steps batched. Set look_every_n_steps=2 to get periodic camera frames so you
-can re-evaluate without losing the batched plan.
+EFFICIENCY TIP: For any journey of >2 movements, send it as one rover_navigate
+route and look with rover_see while it drives; correct course with a new
+rover_move or rover_navigate the moment you see something.
 
 Data collection (LeRobot v3 dataset) — automatic, per-turn:
   • EVERY user prompt automatically becomes one dataset episode.
     Task = the user's prompt verbatim. Recording starts when you receive
-    the prompt and stops when you finish responding.
+    the prompt and stops once you have answered and the rover is at rest.
   • Episodes with NO motion (you only looked, only spoke, only checked state)
     are dropped — they would just bloat the dataset.
   • Manual override: start_recording(task) / stop_recording() / recording_status()
@@ -300,10 +304,24 @@ class _AutoRecorder:
         self._enabled = _AUTO_REC_ENABLED
         self._owns_episode = False
         self._action_count_at_start = 0
+        # Motion tools return before the wheels stop, so a turn can end mid-drive. Then the
+        # episode is finished in the background once the rover is at rest; a turn that starts
+        # before that keeps recording into the same episode (one drive = one episode).
+        self._lock = threading.Lock()
+        self._finish_lock = threading.Lock()
+        self._pending_gen = 0
+        self._pending = False
 
     def begin_turn(self, prompt: str) -> None:
         if not self._enabled:
             return
+        with self._lock:
+            if self._pending:                   # the last turn's drive is still going
+                self._pending, self._pending_gen = False, self._pending_gen + 1
+                print("🎬 auto-record: still driving — this turn continues the same episode", flush=True)
+                return
+        with self._finish_lock:                 # let a background finish complete first
+            pass
         try:
             from tools.persona_flags import flag as _persona_flag
             if not _persona_flag("recording"):
@@ -334,6 +352,33 @@ class _AutoRecorder:
     def end_turn(self) -> None:
         if not self._enabled or not self._owns_episode:
             return
+        try:
+            from tools._drive_engine import ENGINE as _drive
+            if _drive.moving():
+                with self._lock:
+                    self._pending, self._pending_gen = True, self._pending_gen + 1
+                    gen = self._pending_gen
+                threading.Thread(target=self._finish_after_drive, args=(_drive, gen),
+                                 name="scout-rec-finish", daemon=True).start()
+                return
+        except Exception:
+            pass
+        self._finish()
+
+    def _finish_after_drive(self, drive, gen: int) -> None:
+        drive.wait_idle(float(os.getenv("SCOUT_AUTO_RECORD_MAX_DRIVE_S", "120")))
+        time.sleep(float(os.getenv("SCOUT_MOVE_SETTLE_S", "0.8")))   # the camera trails the wheels
+        with self._lock:
+            if not self._pending or gen != self._pending_gen:
+                return                           # a new turn took the episode over
+            self._pending = False
+            self._finish_lock.acquire()
+        try:
+            self._finish()
+        finally:
+            self._finish_lock.release()
+
+    def _finish(self) -> None:
         try:
             eng = self._get_engine()
             # actions_this_turn is positive iff ACTION_STATE.set() was called

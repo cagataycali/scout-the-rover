@@ -10,11 +10,11 @@ description: "a background motion queue that streams /control frames without blo
 *a background motion queue that streams /control frames without blocking the agent — fluid movement while it keeps thinking* — `tools/rover_async.py`, 1 tool.
 
 !!! abstract "From the module docstring"
-    ⚡ rover_async — non-blocking motion queue for FLUID movement.
+    ⚡ rover_async — a motion queue on top of the drive engine.
 
 | tool | does |
 |---|---|
-| [`rover_async`](#rover_async) | ⚡ Non-blocking motion queue — keep moving while you think. |
+| [`rover_async`](#rover_async) | ⚡ Motion queue control — line up legs while the rover drives. |
 
 ## `rover_async`
 
@@ -26,29 +26,27 @@ rover_async(
 ) -> Dict[str, Any]
 ```
 
-⚡ Non-blocking motion queue — keep moving while you think.
+⚡ Motion queue control — line up legs while the rover drives.
 
-Unlike rover_move (which blocks until the drive finishes), this enqueues
-motion segments to a background worker and returns INSTANTLY. The rover
-keeps driving fluidly across your turns while you look, reason, and queue
-the next leg. Pose is updated automatically as segments execute.
+Returns AT ONCE. The rover keeps driving across your turns while you look, think and add
+the next leg. (rover_move and rover_navigate are non-blocking too; use this when you want
+to append to what is already running, or to inspect it.)
 
 | argument | meaning |
 |---|---|
 | `action` | "queue" \| "status" \| "stop" \| "start". |
-| `steps` | list of segment dicts (for action='queue'). |
-| `priority` | "urgent" (0), "normal" (5), or "interrupt" (clears queue then queues these next). For action='queue'. |
+| `steps` | list of leg dicts (for action='queue'). |
+| `priority` | "normal" (append after what is queued), "urgent" (start now, keep the rest queued after it) or "interrupt" (replace everything with these legs). |
 
 **Actions**
 
-    queue   → add segments to the motion queue (non-blocking). Provide
-              `steps`: [{linear, angular, duration, label}, ...].
-    status  → what's queued / currently executing.
-    stop    → CLEAR the queue and halt immediately (kill switch).
-    start   → ensure the background worker is running.
+    queue   → add legs [{linear, angular, duration, speed?, pause?, label}, ...].
+    status  → what is running and what is queued.
+    stop    → clear everything and halt now.
+    start   → no-op (kept for compatibility; the engine is always ready).
 
 **Returns**
 
-    Dict with status, summary, and queue JSON.
+    Dict with status, summary, and the engine state as JSON.
 
-<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_async.py#L192">tools/rover_async.py:192</a></small>
+<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_async.py#L33">tools/rover_async.py:33</a></small>

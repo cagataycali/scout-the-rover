@@ -706,10 +706,19 @@ class _ManualDrive:
         self.task: Optional[asyncio.Task] = None
         self.moving = False
 
+    _lease_t = 0.0
+
     def set(self, linear: float, angular: float, duration: float) -> None:
         lin = max(-1.0, min(1.0, linear))
         ang = max(-1.0, min(1.0, angular)) * TURN_SIGN
         self.cmd = (lin, ang)
+        if (lin or ang) and time.time() - self._lease_t > 0.5:   # the owner takes the wheels:
+            self._lease_t = time.time()                          # every agent's drive engine yields
+            try:
+                from tools._drive_engine import write_lease
+                write_lease("owner:joystick")
+            except Exception:
+                pass
         self.until = time.time() + max(0.1, min(duration, 0.3)) + 0.15   # + network jitter grace
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self._run())
@@ -755,10 +764,15 @@ class _ManualDrive:
 
 
 def _hold_agents(seconds: float, actor: str) -> float:
-    """Owner STOP: hold every agent's motion tools (all personas share the flag file)."""
+    """Owner STOP: hold every agent's motion tools (all personas share the flag file) and clear
+    every drive plan: this process's at once, the other personas' through the drive lease."""
     try:
         from tools import _rover_common
-        return round(_rover_common.estop(seconds, actor) - time.time(), 1)
+        from tools._drive_engine import ENGINE, write_lease
+        until = _rover_common.estop(seconds, actor)
+        write_lease("owner:stop")
+        ENGINE.stop("owner STOP")
+        return round(until - time.time(), 1)
     except Exception as e:
         print(f"⚠️ estop: {e}", flush=True)
         return 0.0

@@ -55,4 +55,4 @@ so say a few words first ("let me rewind...").
 
     Dict with status and a short text answer (what happened, where, when).
 
-<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_watch.py#L611">tools/rover_watch.py:611</a></small>
+<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_watch.py#L623">tools/rover_watch.py:623</a></small>

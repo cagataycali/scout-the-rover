@@ -22,9 +22,9 @@ media hub that differed from the frame before.
 
 What it means:
 
-- A camera frame taken right after a command is *stale by about a second*. `rover_move` grabs its "after" frame as soon as
-  it sends the stop, so that frame can still show the scene from before the move ended. A settle delay there is an open
-  improvement.
+- A camera frame taken right after a command is *stale by about a second*. `rover_move` grabbed its "after" frame as soon as
+  it sent the stop, so that frame could still show the scene from before the move ended. *Since fixed: motion tools are
+  non-blocking now, and `wait=True` waits for the camera to catch up before taking the AFTER frame.*
 - About half a second of command latency is built into the simulator's dynamics as a random command delay, so the
   [autonomy](../autonomy.md) teacher learns to drive with it.
 - These are medians over Wi-Fi; 4G was not measured the same way.

@@ -14,9 +14,9 @@ description: "raw drive primitives — move (linear/angular for a duration), sto
 
 | tool | does |
 |---|---|
-| [`rover_move`](#rover_move) | Drive the rover with velocity control, then auto-stop. |
-| [`rover_stop`](#rover_stop) | EMERGENCY STOP — immediately halt all rover motion. |
-| [`rover_lamp`](#rover_lamp) | Toggle the rover's headlamp. |
+| [`rover_move`](#rover_move) | Drive one segment. |
+| [`rover_stop`](#rover_stop) | STOP — halt all rover motion now and clear anything still planned. |
+| [`rover_lamp`](#rover_lamp) | Toggle the rover's headlamp (works while driving, without interrupting the motion). |
 
 ## `rover_move`
 
@@ -25,27 +25,31 @@ rover_move(
     linear: float = 0.0,
     angular: float = 0.0,
     duration: float = 1.0,
-    capture: str = 'front',
+    wait: bool = False,
+    capture: str = 'auto',
 ) -> Dict[str, Any]
 ```
 
-Drive the rover with velocity control, then auto-stop.
+Drive one segment. Returns AT ONCE while the rover keeps driving.
 
-Returns BEFORE and AFTER camera frames inline so the model can SEE
-the visual delta of the move (no follow-up rover_see needed).
+The wheels keep turning for `duration` seconds in the background while you think, look
+or talk. Calling rover_move again REPLACES the current motion seamlessly (no stop in
+between), so steer by sending the next command whenever you like. The rover stops by
+itself when the segment ends; rover_stop halts at once.
 
 | argument | meaning |
 |---|---|
 | `linear` | Forward/backward speed, -1.0 (full reverse) to 1.0 (full forward). |
 | `angular` | Turn rate, -1.0 (full right) to 1.0 (full left). |
-| `duration` | Seconds to apply the command before auto-stop (0.1-10). Commands are re-sent every ~0.4s during the window because the rover's firmware expects a continuous command stream. |
-| `capture` | "front" (default), "both" (front+rear), or "off" (skip frames). |
+| `duration` | Seconds to drive (0.1-10). |
+| `wait` | False (default) = return immediately. True = block until the segment is done, let the camera catch up (~1 s) and return the AFTER frame. |
+| `capture` | "auto" (AFTER frame only when wait=True), "front", "both" or "off". |
 
 **Returns**
 
-    Dict with status, summary text, and before/after image blocks.
+    Dict with status and summary (plus camera frames when requested).
 
-<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_motion.py#L71">tools/rover_motion.py:71</a></small>
+<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_motion.py#L84">tools/rover_motion.py:84</a></small>
 
 ## `rover_stop`
 
@@ -53,13 +57,13 @@ the visual delta of the move (no follow-up rover_see needed).
 rover_stop() -> Dict[str, Any]
 ```
 
-EMERGENCY STOP — immediately halt all rover motion.
+STOP — halt all rover motion now and clear anything still planned.
 
 **Returns**
 
     Dict with status.
 
-<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_motion.py#L144">tools/rover_motion.py:144</a></small>
+<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_motion.py#L158">tools/rover_motion.py:158</a></small>
 
 ## `rover_lamp`
 
@@ -67,7 +71,7 @@ EMERGENCY STOP — immediately halt all rover motion.
 rover_lamp(on: bool = True) -> Dict[str, Any]
 ```
 
-Toggle the rover's headlamp.
+Toggle the rover's headlamp (works while driving, without interrupting the motion).
 
 | argument | meaning |
 |---|---|
@@ -77,4 +81,4 @@ Toggle the rover's headlamp.
 
     Dict with status.
 
-<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_motion.py#L158">tools/rover_motion.py:158</a></small>
+<small>source: <a href="https://github.com/cagataycali/scout-the-rover/blob/main/tools/rover_motion.py#L170">tools/rover_motion.py:170</a></small>

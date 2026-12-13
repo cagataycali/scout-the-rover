@@ -607,6 +607,18 @@ def _log(row: Dict[str, Any]) -> None:
         logger.warning(f"watch log: {e}")
 
 
+def _wait_for_own_move() -> None:
+    """Motion tools return before the wheels stop: let a move this process started finish (and
+    reach the telemetry, ~0.5 s behind) before looking for it."""
+    try:
+        from ._drive_engine import ENGINE
+        if ENGINE.moving():
+            ENGINE.wait_idle(min(ENGINE.remaining_s() + 1.0, float(MAX_SECONDS)))
+            time.sleep(0.6)
+    except Exception:
+        pass
+
+
 @tool
 def rover_watch(question: str, seconds: float = 0.0, cameras: str = "front", audio: bool = True,
                 mode: str = "recent", source: str = "live", episode: int = -1,
@@ -675,6 +687,7 @@ def rover_watch(question: str, seconds: float = 0.0, cameras: str = "front", aud
     else:
         end = None
         if mode == "last_move":
+            _wait_for_own_move()
             spans = wheel_spans(_hub_window("data", MAX_SECONDS))
             if not spans:
                 return error_result("Scout's wheels haven't turned in the last 30 s, so there's no move to replay. "

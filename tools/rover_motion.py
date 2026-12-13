@@ -1,44 +1,57 @@
 """🕹️ Earth Rover motion tools — drive, turn, stop, lamp.
 
+Motion is NON-BLOCKING: rover_move hands its segment to the drive engine (tools/_drive_engine.py)
+and returns at once while the wheels keep turning, so the agent can think, look and talk as the
+rover drives. A newer move replaces the current one without a stop in between; the rover stops
+by itself when the segment ends. wait=True blocks until the move is done and returns the AFTER
+frame once the camera has caught up.
+
 Safety model:
-  * linear/angular clamped to [-1, 1]
-  * Timed moves auto-send a STOP command after `duration` seconds —
-    the rover never keeps driving after the tool returns.
-  * rover_stop is always available as an immediate kill switch.
+  * linear/angular clamped to [-1, 1], duration 0.1-10 s per segment
+  * every /control frame goes through sdk_post: the owner's STOP and the thinker switch apply,
+    and a refusal clears the plan (it does not resume after the STOP hold)
+  * rover_stop halts at once
 """
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Any, Dict
 
 from strands import tool
 
-from ._rover_common import b64_to_image_block, error_result, ok_result, sdk_get, sdk_post, apply_turn_sign
-from ._recorder_engine import ACTION_STATE
-from .rover_pose import integrate_move
+from ._drive_engine import ENGINE, Segment
+from ._rover_common import (
+    _thinker_drive_blocked, b64_to_image_block, error_result, estop_remaining, ok_result, sdk_get,
+)
 
 logger = logging.getLogger(__name__)
+
+SETTLE_S = float(os.getenv("SCOUT_MOVE_SETTLE_S", "0.8"))   # camera lags the wheels by ~0.6 s
 
 
 def _clamp(v: float, lo: float = -1.0, hi: float = 1.0) -> float:
     return max(lo, min(hi, float(v)))
 
 
-def _send(linear: float, angular: float, lamp: int | None = None) -> Dict[str, Any]:
-    command: Dict[str, Any] = {"linear": linear, "angular": apply_turn_sign(angular)}
-    if lamp is not None:
-        command["lamp"] = 1 if lamp else 0
-    resp = sdk_post("/control", json={"command": command})
-    if resp.status_code != 200:
-        raise RuntimeError(f"/control HTTP {resp.status_code}: {resp.text[:200]}")
-    # Publish to shared ACTION_STATE so the recorder logs the agent's command.
-    # Controller teleop also writes here; whoever called _send most recently wins.
-    ACTION_STATE.set(linear, angular, lamp=float(lamp) if lamp is not None else None,
-                     source="agent")
-    return resp.json()
+def gate_refusal(linear: float, angular: float) -> str:
+    """Why a moving command would be refused right now ('' if it would pass)."""
+    if not (linear or angular):
+        return ""
+    if _thinker_drive_blocked("/control", {"command": {"linear": linear, "angular": angular}}):
+        return "thinker drive is OFF (owner switch in dashboard → Personas); motion refused"
+    left = estop_remaining()
+    if left > 0:
+        return (f"owner pressed STOP in the dashboard — motion refused for {left:.0f}s more; "
+                "do not retry, tell the owner you stopped")
+    return ""
 
 
+def previous_problem() -> str:
+    """A refusal or failure of the previous motion, reported once."""
+    err = ENGINE.take_error()
+    return f"\n⚠️ The previous motion ended early: {err}" if err else ""
 
 
 def _capture_frame(camera: str = "front") -> tuple[str, dict] | None:
@@ -72,91 +85,90 @@ def rover_move(
     linear: float = 0.0,
     angular: float = 0.0,
     duration: float = 1.0,
-    capture: str = "front",
+    wait: bool = False,
+    capture: str = "auto",
 ) -> Dict[str, Any]:
-    """Drive the rover with velocity control, then auto-stop.
+    """Drive one segment. Returns AT ONCE while the rover keeps driving.
 
-    Returns BEFORE and AFTER camera frames inline so the model can SEE
-    the visual delta of the move (no follow-up rover_see needed).
+    The wheels keep turning for `duration` seconds in the background while you think, look
+    or talk. Calling rover_move again REPLACES the current motion seamlessly (no stop in
+    between), so steer by sending the next command whenever you like. The rover stops by
+    itself when the segment ends; rover_stop halts at once.
 
     Args:
         linear: Forward/backward speed, -1.0 (full reverse) to 1.0 (full forward).
         angular: Turn rate, -1.0 (full right) to 1.0 (full left).
-        duration: Seconds to apply the command before auto-stop (0.1-10).
-            Commands are re-sent every ~0.4s during the window because the
-            rover's firmware expects a continuous command stream.
-        capture: "front" (default), "both" (front+rear), or "off" (skip frames).
+        duration: Seconds to drive (0.1-10).
+        wait: False (default) = return immediately. True = block until the segment is done,
+            let the camera catch up (~1 s) and return the AFTER frame.
+        capture: "auto" (AFTER frame only when wait=True), "front", "both" or "off".
 
     Returns:
-        Dict with status, summary text, and before/after image blocks.
+        Dict with status and summary (plus camera frames when requested).
     """
-    linear = _clamp(linear)
-    angular = _clamp(angular)
+    linear, angular = _clamp(linear), _clamp(angular)
     duration = max(0.1, min(10.0, float(duration)))
-    capture = (capture or "off").lower()
-    want_frames = capture in ("front", "both")
+    capture = (capture or "auto").lower()
+    if capture == "auto":
+        capture = "front" if wait else "off"
     both = capture == "both"
-
-    before = _capture_views(both=both) if want_frames else []
-
+    refusal = gate_refusal(linear, angular)
+    if refusal:
+        return error_result(refusal)
+    note = previous_problem()
+    seg = Segment.make(linear, angular, duration)
     try:
-        deadline = time.time() + duration
-        sends = 0
-        while time.time() < deadline:
-            _send(linear, angular)
-            sends += 1
-            remaining = deadline - time.time()
-            if remaining > 0.4:
-                time.sleep(0.4)
-            elif remaining > 0:
-                time.sleep(remaining)
-        _send(0.0, 0.0)  # auto-stop
-        # 🧭 feed executed segment into dead-reckoning pose estimate
-        try:
-            integrate_move(linear, angular, duration)
-        except Exception:
-            pass
+        st = ENGINE.submit([seg], mode="replace")
+    except Exception as e:
+        return error_result(f"Move failed: {e}")
 
-        after = _capture_views(both=both) if want_frames else []
-        extra: list[dict] = []
-        if before:
-            extra.append({"text": "📷 BEFORE move:"})
-            extra.extend(before)
-        if after:
-            extra.append({"text": "📷 AFTER move:"})
-            extra.extend(after)
-
+    if not wait:
+        extra = []
+        if capture in ("front", "both"):
+            frames = _capture_views(both=both)
+            if frames:
+                extra = [{"text": "📷 as the move starts:"}, *frames]
         return ok_result(
-            f"Moved linear={linear} angular={angular} for {duration}s "
-            f"({sends} command frames), then stopped.",
+            f"🛞 Driving linear={seg.linear:+.2f} angular={seg.angular:+.2f} for {seg.duration:.1f}s — "
+            "returning now, the wheels keep turning. Send the next rover_move any time to change "
+            "course (no stop in between); rover_stop halts." + note,
             extra_content=extra or None,
         )
-    except Exception as e:
-        # best-effort stop even on failure
-        try:
-            _send(0.0, 0.0)
-        except Exception:
-            pass
-        return error_result(f"Move failed: {e}")
+
+    outcome = ENGINE.wait_plan(st["gen"], timeout=seg.duration + 3.0)
+    err = ENGINE.take_error()
+    if err:
+        return error_result(f"Move stopped early: {err}" + note)
+    if outcome == "replaced":
+        return ok_result(f"Move linear={seg.linear:+.2f} angular={seg.angular:+.2f} was replaced by a newer "
+                         "command before it finished." + note)
+    time.sleep(SETTLE_S)
+    extra = []
+    if capture in ("front", "both"):
+        frames = _capture_views(both=both)
+        if frames:
+            extra = [{"text": "📷 AFTER move (camera caught up):"}, *frames]
+    return ok_result(
+        f"Drove linear={seg.linear:+.2f} angular={seg.angular:+.2f} for {seg.duration:.1f}s, then stopped." + note,
+        extra_content=extra or None,
+    )
 
 
 @tool
 def rover_stop() -> Dict[str, Any]:
-    """EMERGENCY STOP — immediately halt all rover motion.
+    """STOP — halt all rover motion now and clear anything still planned.
 
     Returns:
         Dict with status.
     """
-    try:
-        _send(0.0, 0.0)
+    if ENGINE.stop("rover_stop"):
         return ok_result("Rover stopped.")
-    except Exception as e:
-        return error_result(f"Stop failed (rover may still be moving!): {e}")
+    return error_result("Stop frame failed to send (still retrying) — the rover may still be moving!")
 
 
 @tool
 def rover_lamp(on: bool = True) -> Dict[str, Any]:
-    """Toggle the rover's headlamp.
+    """Toggle the rover's headlamp (works while driving, without interrupting the motion).
 
     Args:
         on: True to switch lamp on, False to switch off.
@@ -165,7 +177,7 @@ def rover_lamp(on: bool = True) -> Dict[str, Any]:
         Dict with status.
     """
     try:
-        _send(0.0, 0.0, lamp=1 if on else 0)
+        ENGINE.set_lamp(on)
         return ok_result(f"Lamp {'ON' if on else 'OFF'}.")
     except Exception as e:
         return error_result(f"Lamp command failed: {e}")

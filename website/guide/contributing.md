@@ -13,7 +13,8 @@ description: "Ground rules, tests, the docs pipeline, docstring conventions — 
   (they are floor plans), camera frames from someone's home and hostnames you don't want found. Use placeholders such as
   `scout.example.com` and `+1…` in docs and tests.
 - **Safety code stays boring.** Anything that touches `/control` goes through `tools/_rover_common.sdk_post` (the owner's STOP
-  hold, the thinker gate) and the motion tools' clamp and auto-stop. Don't add a second path to the wheels.
+  hold, the thinker gate) and the drive engine (`tools/_drive_engine.py`: clamps, one stop at the end, the drive lease).
+  Don't add a second path to the wheels.
 - **Docstrings are documentation.** The [tools reference](../reference/tools/index.md) is generated from the `@tool` docstrings the
   model itself reads — Google style (`Args:`, `Returns:`, `Examples:`). Fix the docstring, not the page.
 

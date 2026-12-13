@@ -24,8 +24,13 @@ keeps; the SDK's `IMAGE_QUALITY`/`IMAGE_FORMAT` govern what it sends.
 
 ## Driving
 
-**`rover_move` returns but nothing happens.** The firmware needs a *continuous* `/control` stream; the tools re-send frames for
-the whole duration. If a single frame is sent (e.g. from curl) the rover twitches and stops — that's expected.
+**`rover_move` returns at once — is that right?** Yes: motion tools hand the move to the drive engine and return while the
+wheels turn. Nothing moves at all? The next motion call reports why the last one ended early (owner STOP, thinker switch,
+SDK error); `rover_async(action="status")` shows what is running. The firmware needs a *continuous* `/control` stream, so a
+single frame sent by hand (e.g. from curl) only makes the rover twitch.
+
+**The rover stopped when I touched the joystick.** By design: the owner's joystick takes the wheels and every agent's plan
+yields to it (`.memory/drive_lease.json`).
 
 **Turns go the wrong way.** `ROVER_TURN_SIGN` / `DASH_TURN_SIGN` flip the angular sign for the tools / the cockpit joystick.
 
