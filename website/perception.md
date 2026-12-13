@@ -10,7 +10,7 @@ scout perceives in four ways, from fastest to richest:
 | | tool or service | answers | time |
 |---|---|---|---|
 | **look** | `rover_see` | *what is in front of you right now?* — one frame per camera, straight into the agent's context | instant |
-| **detect** | `yolo` service | *is there a person ahead?* — boxes on every other frame, injected into the prompt | continuous |
+| **detect** | `yolo` service | *is there a person ahead?* — boxes on every other frame; the class names go into the prompt, the boxes into the cockpit | continuous |
 | **watch** | `rover_watch` | *did that turn work? what was that noise?* — a clip with sound, watched by a video model | 5–15 s |
 | **locate** | room map + pose | *where am I?* — a room scan and dead reckoning | every turn |
 
@@ -29,7 +29,7 @@ flowchart LR
     VOX["voice agent"] -- echo-cancelled mic --> HUB
     HUB --> REC["recorder<br/>dataset episodes"]
     HUB --> YOLO["yolo<br/>detections"]
-    HUB --> AG["agent · cockpit<br/>latest frame"]
+    HUB --> AG["cockpit<br/>live view"]
     HUB --> W["rover_watch<br/>last 30 s"]
 ```
 
@@ -53,7 +53,7 @@ publishes and takes the mic back after a few seconds of silence (`MEDIA_HUB_MIC_
 
 ## Look — `rover_see`
 
-`rover_see` grabs the newest front and/or rear frame and returns them as image blocks, so the agent's own model looks at the
+`rover_see` grabs the newest front and/or rear frame from the SDK and returns them as image blocks, so the agent's own model looks at the
 pixels — no captioning step in between. It is the right tool for *"what do you see?"* and costs one frame. The system prompt
 also carries the latest detections, so the agent often knows *"person ahead"* before it looks.
 
@@ -109,7 +109,8 @@ GPS is useless indoors, so scout uses two cheap signals instead:
   room's frame, so the agent can say *"I'm near the sofa"*. After 30 minutes or 8 m of driving (`SCOUT_POSE_DRIFT_BUDGET_M`) it
   marks itself stale and asks to be re-seeded.
 
-Both are refreshed in the system prompt every turn. The [Autonomy](autonomy.md) work turns the same scans into a simulator.
+Both go into the system prompt whenever an agent is built and on every REPL turn; the cockpit's per-turn refresh currently
+adds only memory and telemetry. The [Autonomy](autonomy.md) work turns the same scans into a simulator.
 
 ## Ideas and extras
 

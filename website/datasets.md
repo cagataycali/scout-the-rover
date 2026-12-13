@@ -5,7 +5,7 @@ description: "Every drive becomes a LeRobot v3 episode with the agent's reasonin
 
 # Datasets & replay
 
-Every agent turn that moves the rover is recorded as a **LeRobot v3** episode: both cameras, the mic, 27 numbers of state and
+Every cockpit, Telegram and thinker turn that moves the rover is recorded as a **LeRobot v3** episode: both cameras, the mic, 27 numbers of state and
 the 2 numbers of action at 10 Hz — plus the agent's reasoning and YOLO's detections, aligned to the same frames. The point is
 simple: every drive is training data. A public sample is on the Hugging Face Hub as
 [`cagataydev/scout-earthrover-ecot`](https://huggingface.co/datasets/cagataydev/scout-earthrover-ecot).
@@ -15,6 +15,9 @@ simple: every drive is training data. A public sample is on the Hugging Face Hub
 The auto-recorder wraps each agent turn. If the turn called at least one motion tool, it is saved as an episode; a turn that
 only talked is skipped (`auto-record: skipped (0 actions in turn)` in the log is normal). Teleop with a game controller
 (`controller_start`) records the same way. The ⏺ **rec** persona switch turns recording off.
+
+!!! note "Voice drives are not recorded yet"
+    The voice persona has no turn boundaries for the auto-recorder to wrap, so moves made by voice do not become episodes.
 
 | stream | rate | notes |
 |---|---|---|
@@ -34,7 +37,7 @@ One dataset per day **per persona** — LeRobot's parquet files have a single wr
 each get their own:
 
 ```text
-datasets/scout__earth-rover-mini-YYYYMMDD/<persona>/     # dashboard_server | thinker | telegram | voice
+datasets/scout__earth-rover-mini-YYYYMMDD/<persona>/     # dashboard_server | thinker | telegram
 ├── meta/info.json                     fps, counts, features
 ├── meta/episodes/chunk-000/file-NNN.parquet   one row per episode: length, task, video windows, stats
 ├── data/chunk-000/file-NNN.parquet    per-frame state, action, timestamp

@@ -23,7 +23,7 @@ From the cockpit: tap the **voice** persona pill. From the brain:
 
 ```bash
 scout-compose --profile voice up -d voice     # start
-scout-compose logs -f voice                   # look for "voice up (provider=… model=… voice=…)"
+scout-compose logs -f voice                   # look for "🎙️ scout voice — provider=…, audio=…"
 scout-compose rm -sf voice                    # stop and release the rover's mic and speaker
 ```
 
@@ -99,7 +99,8 @@ Each of these was found on the real rover and fixed in code:
 2. **Three readers, one mic.** The recorder, listener and voice agent each read the SDK's mic buffer and each got a third of the
    audio. The media hub became the single reader; voice now shares its echo-cancelled audio through it.
 3. **A revoked key became a camera storm.** On `401 invalid_api_key` the voice container crash-looped and re-grabbed media every
-   few seconds. Fatal provider errors now back off with a clear log line; rotate the key and it recovers by itself.
+   few seconds. There is no automatic back-off: if you see that error, switch voice off in the cockpit, rotate the key in
+   `.env`, then recreate the container.
 4. **Deaf after a reconnect.** When the rover reconnected, the browser kept capturing the old, ended audio track and delivered
    zeros. The capture now follows the live track, and voice re-claims a dead mic
    ([field note](notes/2026-12-11-wifi-latency-and-watch.md#two-bugs)).
