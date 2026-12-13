@@ -57,15 +57,24 @@ model a real frame, and *"did you see that?"* can use `rover_watch` to rewind th
 
 ## Hearing without hearing itself
 
-The rover's mic is a few centimetres from its speaker, so it hears everything scout says. Two layers deal with that:
+The rover's mic is a few centimetres from its speaker, so it hears everything scout says. Three layers deal with that:
 
-1. **Echo cancellation.** One WebRTC audio processor sees both the mic and what is being played, with a ~3 s far-end buffer, at
-   `ROVER_AEC_RATE` (48 kHz) and a round-trip hint of `ROVER_AEC_DELAY_MS` (150 ms). It removes most of scout's own voice.
-2. **The barge-in gate.** What is left of the echo is still loud enough to confuse a model. While scout speaks — and for
-   `ROVER_GATE_TAIL_S` (0.6 s) after, to cover playback latency — the gate learns how loud scout's echo is and sends silence
-   instead. If the mic gets clearly louder than that echo (`VOICE_BARGE_RATIO`, default 2×, above `VOICE_BARGE_MIN_RMS`) for
-   `VOICE_BARGE_HOLD_S`, that is you talking over it: playback stops, the rest of the interrupted reply is dropped, and the
-   model gets your words with a short pre-roll so it hears the start. `VOICE_BARGE_IN=0` turns interruption off.
+1. **A reference on the right clock.** The model writes a reply much faster than it is spoken, so most of it is queued in the
+   browser long before the rover plays it. The SDK stamps each speaker chunk with when the browser starts playing it and each
+   mic chunk with when it ended, on one clock. Voice learns how long scout's voice takes to come back into the mic (the rover
+   round trip, starting from `ROVER_AEC_DELAY_MS`, 200 ms) and lines the far-end reference up with the mic.
+2. **Echo cancellation.** One WebRTC audio processor at `ROVER_AEC_RATE` (48 kHz) subtracts that reference. Lined up, it
+   removes about 25–30 dB of scout's voice; a reference that arrives late, or more than ~0.4 s early, removes almost nothing.
+3. **The barge-in gate.** While scout speaks, and for `ROVER_GATE_TAIL_S` (0.4 s) after its voice has come back, the gate
+   predicts how loud the leftover echo should be right now (how loud scout is playing, times a learned coupling) and sends
+   silence instead. Levels are compared before automatic gain control, which would otherwise squash the difference. If the
+   mic is clearly louder than that prediction (`VOICE_BARGE_RATIO`, default 2×, above `VOICE_BARGE_MIN_RMS`) for
+   `VOICE_BARGE_HOLD_S`, that is you talking over it: the audio already queued in the browser is stopped, the reply is
+   cancelled on the server and cut down to what you actually heard (so scout doesn't believe it said the rest), and the model
+   gets your words with a short pre-roll so it hears the start. `VOICE_BARGE_IN=0` turns interruption off.
+
+The voice log shows each step: `🔁 Scout's voice comes back into the mic … ms after playback`, `🗣️ barge-in`,
+`✋ owner talked over Scout: heard 2.1s of 6.4s`, and after each reply `🔇 spoke …` with the levels the gate saw.
 
 The gate also knows when the onboard text-to-speech (`rover_speak`) is talking, even from another persona, and treats it the
 same way.
@@ -96,6 +105,8 @@ Each of these was found on the real rover and fixed in code:
 
 1. **Images in tool results crashed OpenAI Realtime.** The Realtime API accepts only text in a `function_call_output`, and
    `rover_see` returns images. `_voice_patch.py` sends the text as the tool output and adds the images as `input_image` items.
+   The same images also ended the session at the scheduled reconnect (~45 min), when Strands replays the conversation; the
+   replay now leaves them out.
 2. **Three readers, one mic.** The recorder, listener and voice agent each read the SDK's mic buffer and each got a third of the
    audio. The media hub became the single reader; voice now shares its echo-cancelled audio through it.
 3. **A revoked key became a camera storm.** On `401 invalid_api_key` the voice container crash-looped and re-grabbed media every
@@ -104,6 +115,10 @@ Each of these was found on the real rover and fixed in code:
 4. **Deaf after a reconnect.** When the rover reconnected, the browser kept capturing the old, ended audio track and delivered
    zeros. The capture now follows the live track, and voice re-claims a dead mic
    ([field note](notes/2026-12-11-wifi-latency-and-watch.md#two-bugs)).
+5. **Impossible to interrupt.** Three faults stacked up. The SDK's "clear" only moved the playback cursor, so a reply already
+   queued in the browser kept playing. The echo reference was fed when audio was *pushed*, seconds before it was heard, so the
+   echo canceller removed nothing and scout's own voice stayed as loud as yours. And the gate measured levels after automatic
+   gain control. All three are fixed (see [above](#hearing-without-hearing-itself)).
 
 ## Under the hood
 

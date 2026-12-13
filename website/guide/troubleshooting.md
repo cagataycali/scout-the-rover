@@ -70,7 +70,12 @@ inspect `window.__roverMic` on the `/sdk` page.
 **Two things fighting over the mic.** Only one voice persona; the listener and recorder must go through the MediaHub. Check
 `scout-compose ps` for a stray `voice` container and `curl :8090/status`.
 
-**Robot interrupts itself.** Raise `ROVER_GATE_TAIL_S` (default 0.6 s) or tune `ROVER_AEC_DELAY_MS`.
+**Robot interrupts itself.** Check the voice log for `🔁 Scout's voice comes back…`: until that line appears the echo delay
+is still the `ROVER_AEC_DELAY_MS` guess. Raise `VOICE_BARGE_RATIO` (default 2) or `ROVER_GATE_TAIL_S` (0.4 s).
+
+**Can't interrupt the robot.** The SDK has to stop audio already queued in the browser: `POST /rover-speaker/clear` should
+answer with `dropped_s`. If it doesn't, the SDK is older than the voice agent; update `earth-rovers-sdk`. Otherwise read the
+`🔇 spoke …` lines: if your voice's `mic peak` stays under `VOICE_BARGE_MIN_RMS` (150), lower it.
 
 ## Watching
 

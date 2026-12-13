@@ -18,6 +18,7 @@ import re
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -213,7 +214,7 @@ def test_rover_audio_input_returns_an_audio_delta(va, monkeypatch):
     monkeypatch.setattr(va.requests, "post", posts.post)
     monkeypatch.setattr(va.requests, "get", posts.get)
     gate = va._SpeakGate(tail_s=0.1)
-    ref = va._RefBuffer(max_samples=48000)
+    ref = va._RefBuffer()
     ap = va.AudioProcessor(sample_rate=48000, echo_cancellation=True, noise_suppression=True,
                            auto_gain_control=True, stream_delay_ms=1)
     inp = va._RoverAudioInput("http://sdk", ap, ref, 48000, gate, poll_interval=0.01)
@@ -235,7 +236,8 @@ def test_rover_audio_output_plays_audio_delta_and_flushes_on_barge_in(va, monkey
     posts = _Posts()
     monkeypatch.setattr(va.requests, "post", posts.post)
     gate = va._SpeakGate(tail_s=0.1)
-    ref = va._RefBuffer(max_samples=48000)
+    clk = _Clock()
+    ref = va._RefBuffer(clock=clk)
     out = va._RoverAudioOutput("http://sdk", ref, gate)
     pcm = b"\x10\x00" * 2400                       # 0.1 s at 24 kHz
     b64 = base64.b64encode(pcm).decode()
@@ -244,7 +246,7 @@ def test_rover_audio_output_plays_audio_delta_and_flushes_on_barge_in(va, monkey
         await out.start(_FakeAgent(24000))
         await out({"type": "bidi_audio_delta", "audio": b64, "format": "pcm", "sample_rate": 24000, "channels": 1})
         assert gate.gain_for_now() == 0.0                      # mic closed while speaking
-        assert ref.take(2400).tolist() == [16] * 2400          # far-end reference fed
+        assert ref.take(2400, end_t=clk.t + 0.1).tolist() == [16] * 2400   # far-end reference fed
         await out({"type": "bidi_transcript_delta", "delta": "x", "role": "assistant", "content_id": "c"})
         await out({"type": "bidi_barge_in", "reason": "user_speech"})
         await out.stop()
@@ -309,47 +311,107 @@ def test_dashboard_voice_bridge_speaks_1_57(va):
 
 
 # ── the voice patch on 1.57.1 internals ────────────────────────────────────
-def test_voice_patch_reinjects_images_and_uses_the_native_coalescer(va):
+def test_voice_patch_sends_images_silently_then_the_result_through_the_gate(va):
+    """Images go in as silent input_image items; the text part goes through strands' own
+    _send_input_item (pending-tool bookkeeping + the response gate), never a raw response.create."""
     import _voice_patch as vp
     from strands.types.tools import ToolResultBlock
     Model = bidi.model_class("openai")
     assert Model._send_tool_result is vp._patched_send_tool_result
     assert Model._convert_openai_event.__name__ == "_patched_convert_openai_event"
+    assert Model._add_conversation_history.__name__ == "_patched_add_conversation_history"
 
+    sent, inputs = [], []
+
+    class _Self:
+        async def _send_event(self, ev):
+            sent.append(ev)
+
+        async def _send_input_item(self, item):
+            inputs.append(item)
+
+    tr = ToolResultBlock(tool_use_id="call_1", status="success",
+                         content=[{"text": "front camera"}, {"image": {"format": "jpeg", "source": {"bytes": b"\xff\xd8"}}}])
+    asyncio.run(vp._patched_send_tool_result(_Self(), tr))
+    assert [e["item"]["type"] for e in sent] == ["message"]
+    assert sent[0]["item"]["content"][0]["image_url"].startswith("data:image/jpeg;base64,")
+    assert not any(e.get("type") == "response.create" for e in sent)
+    assert inputs == [{"type": "function_call_output", "call_id": "call_1", "output": json.dumps([{"text": "front camera"}])}]
+
+
+def test_voice_patch_against_the_real_model_requests_one_reply_after_the_result(va):
+    """On the installed OpenAIRealtimeModel: the image item, then the output, then exactly one
+    response.create, and the pending tool is cleared."""
+    import _voice_patch as vp  # noqa: F401
+    from strands.types.tools import ToolResultBlock
+    Model = bidi.model_class("openai")
+    m = Model.__new__(Model)
+    m._session_state = sys.modules[Model.__module__]._SessionState()
+    m._session_state.pending_tools.add("call_1")
+    sent = []
+
+    async def _send_event(ev):
+        sent.append(ev)
+
+    m._send_event = _send_event
+    tr = ToolResultBlock(tool_use_id="call_1", status="success",
+                         content=[{"text": "ok"}, {"image": {"format": "png", "source": {"bytes": b"\x89PNG"}}}])
+    asyncio.run(m._send_tool_result(tr))
+    kinds = [(e["type"], e.get("item", {}).get("type")) for e in sent]
+    assert kinds == [("conversation.item.create", "message"), ("conversation.item.create", "function_call_output"),
+                     ("response.create", None)]
+    assert m._session_state.pending_tools == set()
+
+
+def test_voice_patch_replays_history_without_images(va):
+    import _voice_patch as vp
+    msgs = [{"role": "user", "content": [{"toolResult": {"toolUseId": "t", "status": "success", "content": [
+        {"text": "look"}, {"image": {"format": "jpeg", "source": {"bytes": b"x"}}}]}}]}]
+    out = vp._strip_tool_images(msgs)
+    assert out[0]["content"][0]["toolResult"]["content"] == [
+        {"text": "look"}, {"text": "[1 image(s) from before the reconnect omitted]"}]
+    assert "image" in msgs[0]["content"][0]["toolResult"]["content"][1]      # the original is untouched
+
+
+def test_voice_patch_repairs_or_empties_tool_arguments(va):
+    import _voice_patch as vp
+    assert json.loads(vp._valid_arguments('{"speed": 0.5, "turn": ')) is not None
+    assert vp._valid_arguments('{"a": 1}') == '{"a": 1}'
+    assert vp._valid_arguments("") == "{}" and vp._valid_arguments(None) == "{}"
+    Model = bidi.model_class("openai")
+    m = Model.__new__(Model)
+    m._session_state = sys.modules[Model.__module__]._SessionState()
+    ev = {"type": "response.output_item.done",
+          "item": {"type": "function_call", "status": "completed", "call_id": "c1", "name": "rover_move",
+                   "arguments": '{"linear": 0.5, "angular": '}}
+    out = m._convert_openai_event(ev)                      # the stock json.loads would raise here
+    assert out[0].tool_uses[0]["name"] == "rover_move"
+    assert out[0].tool_uses[0]["input"]["linear"] == 0.5
+
+
+def test_voice_patch_truncates_the_reply_to_what_was_heard(va):
+    import _voice_patch as vp
     sent = []
 
     class _State:
-        pending_tools = {"call_1"}
+        active_responses = {"resp_1"}
 
-    class _Self:
+    class _M:
         _session_state = _State()
-        requested = 0
 
         async def _send_event(self, ev):
             sent.append(ev)
 
-        async def _request_response(self):
-            self.requested += 1
-
-    tr = ToolResultBlock(tool_use_id="call_1", status="success",
-                         content=[{"text": "front camera"}, {"image": {"format": "jpeg", "source": {"bytes": b"\xff\xd8"}}}])
-    me = _Self()
-    asyncio.run(vp._patched_send_tool_result(me, tr))
-    assert [e["item"]["type"] for e in sent] == ["function_call_output", "message"]
-    assert json.loads(sent[0]["item"]["output"]) == [{"text": "front camera"}]
-    assert sent[1]["item"]["content"][0]["image_url"].startswith("data:image/jpeg;base64,")
-    assert not any(e.get("type") == "response.create" for e in sent)   # the coalescer owns it
-    assert me.requested == 1 and _State.pending_tools == set()
-
-
-def test_voice_patch_repairs_done_arguments():
-    import _voice_patch as vp
-    ev = {"type": "response.function_call_arguments.done", "call_id": "c", "arguments": '{"speed": 0.5, "turn": '}
-    vp._authoritative_arguments(ev)
-    json.loads(ev["arguments"])                                # repaired into valid JSON
-    ok = {"type": "response.function_call_arguments.done", "call_id": "c", "arguments": '{"a": 1}'}
-    vp._authoritative_arguments(ok)
-    assert ok["arguments"] == '{"a": 1}'
+    m = _M()
+    vp._remember_audio_item(m, {"type": "response.output_audio.delta", "response_id": "resp_1",
+                                "item_id": "item_9", "content_index": 0, "delta": "AAAA"})
+    assert asyncio.run(vp.cancel_response(m)) is True
+    assert asyncio.run(vp.truncate_reply(m, "resp_1", 2300)) is True
+    assert asyncio.run(vp.truncate_reply(m, "resp_unknown", 10)) is False
+    assert sent == [{"type": "response.cancel"},
+                    {"type": "conversation.item.truncate", "item_id": "item_9", "content_index": 0, "audio_end_ms": 2300}]
+    _State.active_responses = set()
+    assert asyncio.run(vp.cancel_response(m)) is False                       # nothing being written
 
 
 # ── the guard ──────────────────────────────────────────────────────────────
@@ -538,8 +600,8 @@ def test_mic_sends_silence_for_echo_then_preroll_on_barge_in(va, monkeypatch):
     clk = _Clock()
     gate = _gate(va, clk)
     verdicts = iter(["echo", "echo", "barge", "open"])
-    gate.admit = lambda rms, secs: next(verdicts)
-    ref = va._RefBuffer(max_samples=48000)
+    gate.admit = lambda rms, secs, ref_rms=None: next(verdicts)
+    ref = va._RefBuffer()
     inp = va._RoverAudioInput("http://sdk", _AP(), ref, 24000, gate)
     inp._rate, inp._preroll_bytes = 24000, 24000 * 2   # 1 s pre-roll
     chunks = [bytes([i, 0]) * 240 for i in (1, 2, 3, 4)]
@@ -553,7 +615,7 @@ def test_output_drops_the_interrupted_reply_until_the_next_one(va, monkeypatch):
     posts = _Posts()
     monkeypatch.setattr(va.requests, "post", posts.post)
     gate = va._SpeakGate(tail_s=0.1, busy_until=lambda: 0.0)
-    out = va._RoverAudioOutput("http://sdk", va._RefBuffer(max_samples=48000), gate)
+    out = va._RoverAudioOutput("http://sdk", va._RefBuffer(), gate)
     b64 = base64.b64encode(b"\x10\x00" * 240).decode()
     delta = {"type": "bidi_audio_delta", "audio": b64, "format": "pcm", "sample_rate": 24000, "channels": 1}
 
@@ -597,7 +659,7 @@ def test_rover_mic_shares_its_echo_cancelled_audio_with_the_media_hub(va, monkey
     gate = va._SpeakGate(tail_s=0.1)
     ap = va.AudioProcessor(sample_rate=48000, echo_cancellation=True, noise_suppression=True,
                            auto_gain_control=True, stream_delay_ms=1)
-    inp = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(max_samples=48000), 48000, gate, poll_interval=0.01)
+    inp = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(), 48000, gate, poll_interval=0.01)
     inp._rate = 24000
     inp._process(b"\x20\x00" * 480)
     assert len(inp._share) == 1 and len(inp._share[0]) == 960
@@ -605,7 +667,7 @@ def test_rover_mic_shares_its_echo_cancelled_audio_with_the_media_hub(va, monkey
     sent = [c for c in posts.calls if c[1] == "publish/mic"]
     assert sent and sent[0][2]["meta"] == {"rate": 24000, "fmt": "pcm16_b64", "src": "voice"}
     monkeypatch.setenv("VOICE_SHARE_MIC", "0")
-    off = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(max_samples=48000), 48000, gate)
+    off = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(), 48000, gate)
     off._rate = 24000
     off._process(b"\x20\x00" * 480)
     assert off._share == []
@@ -619,7 +681,7 @@ def test_rover_mic_reclaims_a_dead_or_hijacked_capture(va, monkeypatch):
     gate = va._SpeakGate(tail_s=0.1)
     ap = va.AudioProcessor(sample_rate=48000, echo_cancellation=True, noise_suppression=True,
                            auto_gain_control=True, stream_delay_ms=1)
-    inp = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(max_samples=48000), 48000, gate)
+    inp = va._RoverAudioInput("http://sdk", ap, va._RefBuffer(), 48000, gate)
     inp._rate, inp._restart_s = 24000, 1.5
     b64 = lambda pcm: base64.b64encode(pcm).decode()
     zeros, sound = b64(b"\x00\x00" * 2400), b64(b"\x30\x00\xd0\xff" * 1200)
@@ -635,3 +697,157 @@ def test_rover_mic_reclaims_a_dead_or_hijacked_capture(va, monkeypatch):
     t = inp._claim_t + 2.0
     assert inp._ingest({"rate": 16000, "chunks": [b64(b"\x30\x00" * 1600)]}, now=t) is True
     assert abs(len(inp._queue.get_nowait()) - 4800) <= 200                        # 0.1 s @ 16k -> 24k
+
+
+# ── echo reference timeline, delay learning, reference-aware gate, interrupting ────────────────
+
+def test_reference_lines_up_with_the_mic_on_the_browser_clock(va):
+    """A chunk the browser starts at t=10.0 is heard delay_s later; the mic chunk that ended at
+    10.0 + delay + 0.05 contains exactly its first 0.05 s."""
+    ref = va._RefBuffer(rate=1000, delay_s=0.3)
+    ref.put(np.arange(1, 101, dtype=np.int16), start_at=10.0)          # 0.1 s, plays 10.0–10.1
+    ref.put(np.full(100, 7, dtype=np.int16), start_at=10.1)            # back to back
+    assert ref.take(50, end_t=10.30).tolist() == [0] * 50              # before the echo arrives
+    assert ref.take(50, end_t=10.35).tolist() == list(range(1, 51))
+    assert ref.take(100, end_t=10.45).tolist() == list(range(51, 101)) + [7] * 50
+    ref.clear()
+    assert ref.take(10, end_t=10.5).tolist() == [0] * 10
+
+
+def test_reference_without_timestamps_queues_back_to_back(va):
+    clk = _Clock(5.0)
+    ref = va._RefBuffer(rate=1000, clock=clk)
+    ref.put(np.full(100, 1, dtype=np.int16))
+    ref.put(np.full(100, 2, dtype=np.int16))                           # pushed at once: plays after
+    clk.t = 5.2
+    assert ref.take(200).tolist() == [1] * 100 + [2] * 100
+
+
+def test_echo_delay_is_learned_from_the_audio(va):
+    """Scout's speech-like bursts come back 340 ms later at a quarter of the level, over room
+    noise: the learner finds the lag."""
+    rng = np.random.default_rng(1)
+    rate, true_delay = 8000, 0.34
+    est = va._EchoDelay(initial_s=0.15, every_s=0.0)
+    t = 100.0
+    for k in range(80):                                # 8 s in 100 ms chunks
+        on = rng.random() < 0.6
+        played = (rng.normal(0, 3000, 800) if on else np.zeros(800)).astype(np.int16)
+        est.add_ref(played, t, rate)
+        t += 0.1
+    # mic = delayed, attenuated copy of the reference envelope + noise, chunked as the mic delivers it
+    ref_bins = dict(est._ref)
+    t = 100.0 + 0.1
+    for k in range(85):
+        n = 800
+        start = t - 0.1
+        x = rng.normal(0, 150, n)
+        for i in range(0, n, 160):                     # 20 ms pieces
+            b = int(np.floor((start + i / rate - true_delay) / est._bin))
+            e = ref_bins.get(b, 0.0)
+            x[i:i + 160] += rng.normal(0, 1, 160) * 0.25 * np.sqrt(e / 160)
+        est.add_mic(x.astype(np.int16), t, rate)
+        t += 0.1
+    d = est.update()
+    assert d is not None and abs(d - true_delay) <= 0.04, d
+    assert est.learned and est.corr > 0.5
+
+
+def test_gate_learns_the_echo_coupling_and_lets_the_owner_through(va):
+    clk = _Clock()
+    g = _gate(va, clk, warm_s=0.3, hold_s=0.2, ratio=2.0, min_rms=100)
+    g.mark_queued(10.0)
+    for _ in range(20):                                # 2 s: echo at 0.1 x the reference
+        assert g.admit(300, 0.1, ref_rms=3000) == "echo"
+        clk.t += 0.1
+    assert abs(g.coupling() - 0.1) < 1e-6
+    for _ in range(10):                                # the owner, quieter than ratio x echo: not a barge,
+        assert g.admit(500, 0.1, ref_rms=3000) == "echo"   # and the median coupling does not creep up
+        clk.t += 0.1
+    assert g.coupling() == pytest.approx(0.1, abs=0.02)
+    verdicts = []
+    for _ in range(3):                                 # the owner talks over Scout
+        verdicts.append(g.admit(1500, 0.1, ref_rms=3000))
+        clk.t += 0.1
+    assert verdicts == ["echo", "barge", "open"] and g.drop_output
+
+
+def test_gate_hears_the_owner_in_scouts_pauses(va):
+    """Scout pauses between sentences (no reference for longer than the window): the expected echo
+    falls to zero, so ordinary speech is enough to barge in."""
+    clk = _Clock()
+    g = _gate(va, clk, warm_s=0.2, hold_s=0.2, min_rms=100)
+    g.ref_win_s = 0.3
+    g.mark_queued(10.0)
+    for _ in range(10):
+        g.admit(400, 0.1, ref_rms=4000)
+        clk.t += 0.1
+    assert g.admit(500, 0.1, ref_rms=4000) == "echo"   # under 2 x 0.1 x 4000 = 800
+    clk.t += 0.1
+    for _ in range(4):                                 # pause: the reference window empties
+        g.admit(20, 0.1, ref_rms=0)
+        clk.t += 0.1
+    assert [g.admit(500, 0.1, ref_rms=0) for _ in range(2)] == ["echo", "barge"]
+
+
+def test_gate_divides_out_the_agc_gain(va):
+    class _AP:
+        gain_db = 20.0                                 # x10
+
+        def process(self, near, far):
+            return (near.astype(np.int32) * 10).clip(-32768, 32767).astype(np.int16)
+
+    seen = []
+    gate = va._SpeakGate(tail_s=0.1)
+    gate.admit = lambda rms, secs, ref_rms=None: seen.append(round(rms)) or "open"
+    inp = va._RoverAudioInput("http://sdk", _AP(), va._RefBuffer(), 24000, gate)
+    inp._rate, inp._hub = 24000, ""
+    inp._process(np.full(480, 100, dtype=np.int16).tobytes())
+    assert seen == [100]
+
+
+def test_owner_barge_in_stops_the_audio_cancels_and_truncates(va, monkeypatch):
+    calls = []
+
+    def post(url, json=None, timeout=None):
+        kind = url.split("/", 3)[-1]
+        calls.append(kind)
+        body = {"rover-speaker/push": {"message": "ok", "queued_s": 0.5, "start_s": 50.0},
+                "rover-speaker/clear": {"message": "cleared", "dropped_s": 3.0}}.get(kind, {})
+        return type("R", (), {"status_code": 200, "json": lambda self: body})()
+
+    monkeypatch.setattr(va.requests, "post", post)
+    sent = []
+
+    class _State:
+        active_responses = {"resp_1"}
+
+    class _Model:
+        _session_state = _State()
+        _scout_audio_items = {"resp_1": ("item_1", 0)}
+
+        async def _send_event(self, ev):
+            sent.append(ev)
+
+    gate = va._SpeakGate(tail_s=0.1, busy_until=lambda: 0.0)
+    ref = va._RefBuffer(delay_s=0.3)
+    spk = va._Speaker("http://sdk", ref, gate, va._EchoDelay(0.3))
+    spk.model = _Model()
+    spk.new_reply("resp_1")
+    b64 = base64.b64encode(b"\x10\x00" * 24000).decode()               # 1 s chunks
+
+    async def go():
+        for _ in range(5):
+            await spk.push(b64)
+        assert gate.speaking() and spk.sent_s == pytest.approx(5.0)
+        await spk.interrupt("owner")
+        await spk.interrupt("server")                  # the model's own barge for the same reply
+
+    asyncio.run(go())
+    assert calls.count("rover-speaker/clear") == 2
+    assert sent == [{"type": "response.cancel"},
+                    {"type": "conversation.item.truncate", "item_id": "item_1", "content_index": 0,
+                     "audio_end_ms": 2000}]                            # 5 s sent - 3 s dropped
+    assert gate.drop_output and not gate.speaking()
+    spk.new_reply("resp_2")
+    assert not gate.drop_output

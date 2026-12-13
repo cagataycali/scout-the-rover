@@ -29,41 +29,41 @@ robots. See [Auth](../guide/auth.md).
 
 | method | path | params | anonymous? | what |
 |---|---|---|---|---|
-| `GET` | `/api/config` | — | 🔒 session | Current model id, voice provider/name, system prompt and masked env keys for the ⚙️ drawer. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1099">src</a> |
-| `POST` | `/api/config` | JSON {reset_prompt, model_id, rover_sdk_url, voice_provider, voice_name, system_prompt, env} | 🔒 session | Update system prompt / model / env vars. Rebuilds the agent. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1120">src</a> |
-| `GET` | `/api/health` | — | ✅ public | Liveness: `{ok, sdk, …}` — the only `/api` route without a session. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1268">src</a> |
-| `GET` | `/api/telemetry` | — | 🔒 session | The SDK's `/data` snapshot: battery, GPS, IMU, RPMs, lamp, signal. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L829">src</a> |
+| `GET` | `/api/config` | — | 🔒 session | Current model id, voice provider/name, system prompt and masked env keys for the ⚙️ drawer. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1116">src</a> |
+| `POST` | `/api/config` | JSON {reset_prompt, model_id, rover_sdk_url, voice_provider, voice_name, system_prompt, env} | 🔒 session | Update system prompt / model / env vars. Rebuilds the agent. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1137">src</a> |
+| `GET` | `/api/health` | — | ✅ public | Liveness: `{ok, sdk, …}` — the only `/api` route without a session. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1285">src</a> |
+| `GET` | `/api/telemetry` | — | 🔒 session | The SDK's `/data` snapshot: battery, GPS, IMU, RPMs, lamp, signal. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L846">src</a> |
 
 ### Camera
 
 | method | path | params | anonymous? | what |
 |---|---|---|---|---|
-| `GET` | `/api/frame/{view}` | — | 🔒 session | Latest JPEG for `front` or `rear` (proxied from the SDK / hub). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L838">src</a> |
-| `GET` | `/api/screenshot` | `views`: str | 🔒 session | Composite screenshot of `views` (default `front,rear,map`) from the SDK. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1042">src</a> |
+| `GET` | `/api/frame/{view}` | — | 🔒 session | Latest JPEG for `front` or `rear` (proxied from the SDK / hub). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L855">src</a> |
+| `GET` | `/api/screenshot` | `views`: str | 🔒 session | Composite screenshot of `views` (default `front,rear,map`) from the SDK. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1059">src</a> |
 
 ### Control
 
 | method | path | params | anonymous? | what |
 |---|---|---|---|---|
-| `POST` | `/api/control` | JSON {linear, angular, duration} | 🔒 session | One drive frame `{linear, angular, duration}` in [-1, 1]; hold a stream of them to move (joystick/WASD). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1053">src</a> |
-| `POST` | `/api/lamp` | JSON {on} | 🔒 session | Headlamp on/off `{on}`. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1065">src</a> |
-| `POST` | `/api/speak` | JSON {text} | 🔒 session | Say `{text}` through the rover's onboard speaker (SDK `/speak`). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1075">src</a> |
+| `POST` | `/api/control` | JSON {linear, angular, duration} | 🔒 session | One drive frame `{linear, angular, duration}` in [-1, 1]; hold a stream of them to move (joystick/WASD). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1070">src</a> |
+| `POST` | `/api/lamp` | JSON {on} | 🔒 session | Headlamp on/off `{on}`. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1082">src</a> |
+| `POST` | `/api/speak` | JSON {text} | 🔒 session | Say `{text}` through the rover's onboard speaker (SDK `/speak`). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1092">src</a> |
 
 ### Agent (Ask / chat)
 
 | method | path | params | anonymous? | what |
 |---|---|---|---|---|
-| `POST` | `/api/chat` | — | 🔒 session | tiny.technology endpoint-device chat (use_device invoke → here). Gated like everything else. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L791">src</a> |
-| `WS` | `/ws/chat` | — | 🔒 session | WebSocket: chat (streaming agent) · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L590">src</a> |
-| `WS` | `/ws/voice` | — | 🔒 session | Voice: browser mic ↔ bidi model (PCM16 over WS). Pragmatic streaming bridge. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1330">src</a> |
+| `POST` | `/api/chat` | — | 🔒 session | tiny.technology endpoint-device chat (use_device invoke → here). Gated like everything else. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L807">src</a> |
+| `WS` | `/ws/chat` | — | 🔒 session | WebSocket: chat (streaming agent) · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L592">src</a> |
+| `WS` | `/ws/voice` | — | 🔒 session | Voice: browser mic ↔ bidi model (PCM16 over WS). Pragmatic streaming bridge. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1347">src</a> |
 
 ### Personas
 
 | method | path | params | anonymous? | what |
 |---|---|---|---|---|
-| `GET` | `/api/personas` | — | 🔒 session | Snapshot of every persona: container state (voice/thinker/telegram) + flags (thinker_drive, recording). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1293">src</a> |
-| `POST` | `/api/personas/{name}` | JSON {action} | 🔒 session | Body: {"action": "start"\|"stop"\|"on"\|"off"}. Container personas answer · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1299">src</a> |
-| `GET` | `/api/personas/{name}/logs` | `n`: int | 🔒 session | Last lines of that persona container's logs via the host supervisor. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1318">src</a> |
+| `GET` | `/api/personas` | — | 🔒 session | Snapshot of every persona: container state (voice/thinker/telegram) + flags (thinker_drive, recording). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1310">src</a> |
+| `POST` | `/api/personas/{name}` | JSON {action} | 🔒 session | Body: {"action": "start"\|"stop"\|"on"\|"off"}. Container personas answer · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1316">src</a> |
+| `GET` | `/api/personas/{name}/logs` | `n`: int | 🔒 session | Last lines of that persona container's logs via the host supervisor. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1335">src</a> |
 
 ### Replay (datasets)
 
@@ -108,11 +108,11 @@ robots. See [Auth](../guide/auth.md).
 
 | method | path | params | anonymous? | what |
 |---|---|---|---|---|
-| `GET` | `/` | — | ✅ public | The cockpit SPA shell (`docs/index.html`); the login/enrol screen loads from here. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1554">src</a> |
-| `GET` | `/ca` | — | ✅ public | Serve the mkcert root CA so iOS/Android can trust scout's HTTPS. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1463">src</a> |
-| `GET` | `/field-card` | — | ✅ public | Printable QR field-setup card (public — it's just the access URL). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1518">src</a> |
-| `GET` | `/replay` | — | ✅ public | The dataset replay page (`docs/replay.html`). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1455">src</a> |
-| `GET` | `/trust` | — | ✅ public | On-device CA-trust helper: QR to /ca + iOS/Android step-by-step. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1486">src</a> |
+| `GET` | `/` | — | ✅ public | The cockpit SPA shell (`docs/index.html`); the login/enrol screen loads from here. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1571">src</a> |
+| `GET` | `/ca` | — | ✅ public | Serve the mkcert root CA so iOS/Android can trust scout's HTTPS. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1480">src</a> |
+| `GET` | `/field-card` | — | ✅ public | Printable QR field-setup card (public — it's just the access URL). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1535">src</a> |
+| `GET` | `/replay` | — | ✅ public | The dataset replay page (`docs/replay.html`). · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1472">src</a> |
+| `GET` | `/trust` | — | ✅ public | On-device CA-trust helper: QR to /ca + iOS/Android step-by-step. · <a href="https://github.com/cagataycali/scout-the-rover/blob/main/dashboard_server.py#L1503">src</a> |
 
 ### Other
 

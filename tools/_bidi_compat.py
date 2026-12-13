@@ -140,7 +140,10 @@ def model_class(provider: str):
     if key not in _MODEL_NAMES:
         raise ValueError(f"unknown voice provider: {provider}")
     mod, cls = _MODEL_NAMES[key]
-    return getattr(_sub(mod), cls)
+    try:      # the lazy export works on 1.59 and on 1.62+, where models/openai became a package
+        return getattr(_sub("models"), cls)
+    except (AttributeError, ImportError):
+        return getattr(_sub(mod), cls)
 
 
 def audio_io_class():

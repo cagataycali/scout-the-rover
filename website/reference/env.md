@@ -28,7 +28,9 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `ROVER_HTTP_TIMEOUT` | `60` | `tools/_rover_common.py` | Seconds before an SDK HTTP call in `_rover_common` gives up. |
 | `ROVER_SDK_URL` | `http://localhost:8002` | `dashboard_server.py`, `listener_loop.py`, `media_client.py`, `media_hub.py`, `tools/_rover_common.py`, `voice_agent.py` | Where every tool and the cockpit find the Earth Rovers SDK (`http://localhost:8002` locally, `http://sdk:8002` in compose). |
 | `ROVER_TURN_SIGN` | `1` | `tools/_rover_common.py` | Flip (`-1`) the agent tools' angular sign if the rover turns the wrong way; independent from the cockpit's `DASH_TURN_SIGN`. |
-| `SCOUT_ASYNC_FRAME_INTERVAL` | `0.35` | `tools/rover_async.py` | `rover_async`: seconds between `/control` frames streamed by the background worker (0.35). |
+| `SCOUT_DRIVE_HZ` | `10` | `tools/_drive_engine.py` | Drive engine: `/control` frames per second while an agent drives (10). |
+| `SCOUT_DRIVE_POST_TIMEOUT_S` | `1.5` | `tools/_drive_engine.py` | Drive engine: timeout for one `/control` frame (1.5 s). |
+| `SCOUT_MOVE_SETTLE_S` | `0.8` | `agent.py`, `tools/rover_motion.py` | `wait=True` moves and the recorder: seconds to let the camera catch up after the wheels stop (0.8). |
 
 ### Models
 
@@ -65,9 +67,9 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `LISTENER_VAD_AGGRESSIVENESS` | `2` | `listener_loop.py` | webrtcvad aggressiveness 0–3. |
 | `LISTENER_WAKE_WORD` | *(unset)* | `listener_loop.py` | Only trigger when the transcript contains this phrase (e.g. `hey scout`). |
 | `LISTENER_WHISPER_MODEL` | `base.en` | `listener_loop.py` | faster-whisper model id (`base.en`). |
-| `ROVER_AEC_DELAY_MS` | `150` | `voice_agent.py` | Voice: far-end delay hint for AEC — the rover's speaker→mic round trip (150 ms). |
+| `ROVER_AEC_DELAY_MS` | `200` | `voice_agent.py` | Voice: starting guess for the rover round trip, browser playback → rover mic (200 ms). Voice learns the real value from the audio after a few seconds of Scout talking; a low guess is safer than a high one. |
 | `ROVER_AEC_RATE` | `48000` | `voice_agent.py` | Voice (rover audio): pywebrtc echo-canceller sample rate (48 kHz; the model runs at 24 kHz). |
-| `ROVER_GATE_TAIL_S` | `0.6` | `voice_agent.py` | Voice: how long the mic stays gated after Scout's audio has played out (0.6 s). |
+| `ROVER_GATE_TAIL_S` | `0.4` | `voice_agent.py` | Voice: how long the mic stays gated after Scout's audio has come back through it (0.4 s, room reverb and jitter). |
 | `SCOUT_BRIEFING_DEBOUNCE_S` | `4.0` | `voice_agent.py` | Voice bridge: coalesce briefings that arrive within this window into one text turn (4 s). |
 | `SCOUT_BRIEFING_GATE_TIMEOUT_S` | `15.0` | `voice_agent.py` | Voice bridge: give up waiting for the in-flight response to end after this many seconds (15 s). |
 | `SCOUT_BRIEFING_MAX_HOLD_S` | `20.0` | `voice_agent.py` | Voice bridge: never hold a briefing longer than this while waiting for a quiet moment (20 s). |
@@ -76,10 +78,10 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `VOICE_BARGE_DROP_S` | `2.0` | `voice_agent.py` | Voice: after a barge-in, longest time the rest of the interrupted reply is dropped (2.0 s). |
 | `VOICE_BARGE_HOLD_S` | `0.25` | `voice_agent.py` | Voice: how long the mic must stay that loud before it counts as a barge-in (0.25 s). |
 | `VOICE_BARGE_IN` | `1` | `voice_agent.py` | Voice: let the owner talk over Scout (1); 0 = strict half-duplex, the mic is muted while Scout speaks. |
-| `VOICE_BARGE_MIN_RMS` | `300` | `voice_agent.py` | Voice: barge-in loudness floor in PCM16 RMS after echo cancellation (300). |
+| `VOICE_BARGE_MIN_RMS` | `150` | `voice_agent.py` | Voice: barge-in loudness floor in PCM16 RMS, after echo cancellation and before AGC (150). |
 | `VOICE_BARGE_PREROLL_S` | `0.4` | `voice_agent.py` | Voice: mic audio held back during echo and sent on a barge-in so the model hears the first words (0.4 s). |
-| `VOICE_BARGE_RATIO` | `2.0` | `voice_agent.py` | Voice: barge-in needs the mic this many times louder than Scout's own echo (2.0). |
-| `VOICE_BARGE_WARM_S` | `0.6` | `voice_agent.py` | Voice: start of each reply spent measuring Scout's echo before barge-in is judged (0.6 s). |
+| `VOICE_BARGE_RATIO` | `2.0` | `voice_agent.py` | Voice: barge-in needs the mic this many times louder than the echo Scout's own voice should make right now (2.0). |
+| `VOICE_BARGE_WARM_S` | `0.6` | `voice_agent.py` | Voice: until the echo coupling is learned (first reply), this much of a reply is spent measuring Scout's echo before barge-in is judged (0.6 s). |
 | `VOICE_MIC_RESTART_S` | `1.5` | `voice_agent.py` | Voice restarts the rover-mic capture after this many seconds of no real sound or the wrong rate (1.5), e.g. after an SDK restart. |
 | `VOICE_MODEL` | *(unset)* | `dashboard_server.py`, `voice_agent.py` | Realtime model id override (e.g. `gpt-realtime-2`). |
 | `VOICE_NAME` | *(unset)* | `dashboard_server.py`, `voice_agent.py` | Voice inside the provider (`marin`, `shimmer`, `matthew`, `Kore`…). |
@@ -116,7 +118,7 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 
 | variable | default | read by | purpose |
 |---|---|---|---|
-| `SCOUT_PERSONA` | *(unset)* | `tools/_rover_common.py` | Which persona this process is (`thinker`, `voice`, `telegram`, `dashboard`…) — the thinker drive gate keys on it. |
+| `SCOUT_PERSONA` | *(unset)* | `tools/_drive_engine.py`, `tools/_rover_common.py` | Which persona this process is (`thinker`, `voice`, `telegram`, `dashboard`…) — the thinker drive gate keys on it. |
 | `SCOUT_PERSONA_FLAGS` | `.memory/personas.json` | `tools/persona_flags.py` | Path of the shared flags file (`.memory/personas.json`: `thinker_drive`, `recording`). |
 | `SCOUT_REPO` | `Path(__file__).resolve().parent.parent` | `deploy/scout_supervisor.py` | Supervisor: the compose project directory it runs `docker compose` in. |
 | `SCOUT_SUPERVISOR_DIR` | `REPO / '.supervisor'` | `deploy/scout_supervisor.py` | Supervisor: where the socket and `audit.log` live (default `<repo>/.supervisor`). |
@@ -192,6 +194,7 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `ROVER_REJECT_BLACK_FRAMES` | `1` | `tools/_recorder_engine.py` | Drop frames whose pixel std-dev is below `ROVER_BLACK_FRAME_STD` (camera not yet streaming). |
 | `ROVER_REPO_ID` | *(unset)* | `tools/_recorder_engine.py` | Pin one growing LeRobot dataset id; unset = a new `scout__earth-rover-mini-YYYYMMDD` per day. |
 | `SCOUT_AUTO_RECORD` | `1` | `agent.py` | `0` disables auto-recording of agent turns. |
+| `SCOUT_AUTO_RECORD_MAX_DRIVE_S` | `120` | `agent.py` | Auto-record: longest a turn's episode waits for the rover to come to rest before it is saved (120). |
 | `SCOUT_AUTO_RECORD_MAX_TASK_LEN` | `256` | `agent.py` | Truncate the prompt stored as the episode task to this many chars (256). |
 | `SCOUT_AUTO_RECORD_MIN_ACTIONS` | `1` | `agent.py` | Drop auto-recorded episodes with fewer than N motion actions (1). |
 | `SCOUT_CLIP_MODEL` | `openai/clip-vit-base-patch32` | `tools/memory_index.py` | Memory index: CLIP model for image embeddings (`openai/clip-vit-base-patch32`). |
@@ -274,5 +277,5 @@ Where they are set: your `.env` (see the [walkthrough](../start/config.md)), the
 | `HOLOGRAM_PUBLIC_MODE` | *(unset)* | `phone_channel.py` | `chat` (default): other senders get a tool-less chat reply; `ignore`: logged, no reply. |
 | `HOLOGRAM_WEBHOOK_SECRET` | *(unset)* | `phone_channel.py` | Path secret of the Hologram Alert target `POST /hooks/hologram/<secret>` (404 without it). |
 
-_189 variables, scanned from every `os.getenv` / `os.environ` in the repo._
+_192 variables, scanned from every `os.getenv` / `os.environ` in the repo._
 <!-- /gen:env -->

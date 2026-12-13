@@ -222,37 +222,162 @@ def _audio_cfg(model, direction: str) -> dict:
 # Rover audio backend: mic IN (poll /rover-mic) + speaker OUT (push PCM)
 # Mirrors the InputStream / OutputStream protocol used by AudioIO, but the
 # "device" is the rover itself, bridged through the Earth Rovers SDK.
-class _RefBuffer:
-    """Shared far-end (speaker) reference ring for echo cancellation.
+#
+# How Scout stays interruptible:
+#   1. The SDK stamps every speaker chunk with when the browser starts playing it and every mic
+#      chunk with when it ended, on one browser clock.
+#   2. _EchoDelay learns how long Scout's voice takes to come back into the mic (the rover round
+#      trip), and _RefBuffer lays the echo reference out on that timeline for the AudioProcessor.
+#   3. _SpeakGate predicts how loud Scout's echo should be right now and lets the mic through
+#      only when it is clearly louder: the owner talking over Scout.
+#   4. _Speaker then stops the audio already queued in the browser, cancels the reply on the
+#      server and truncates it to what was actually heard.
+def _rms(x: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(x.astype(np.float32) ** 2))) if len(x) else 0.0
 
-    The audio we PUSH to the rover speaker is the AEC reference signal.
-    The rover MIC (near-end) will contain that signal as acoustic echo.
-    We hand matched-length (near, far) pairs to the AudioProcessor so it
-    can subtract the echo. All access happens on the asyncio event-loop
-    thread, so no lock is needed (HTTP I/O is offloaded but buffer
-    mutation occurs back in the loop).
+
+def _json(resp) -> dict:
+    try:
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+class _RefBuffer:
+    """Speaker reference for echo cancellation, laid out on the clock of when it is HEARD.
+
+    The model streams a reply faster than real time and the browser schedules it back to back;
+    the rover plays each chunk one round trip later. put(samples, start_at) records a chunk at the
+    time the browser starts it (`start_at`, on the clock /rover-mic stamps its chunks with) plus
+    that round trip (`delay_s`). take(n, end_t) returns the reference for the n mic samples that
+    ended at `end_t`, so mic and reference line up for the AudioProcessor however bursty the
+    model's output is. Without timestamps (an older SDK) a chunk is placed right after the
+    previous one, starting no earlier than now.
     """
 
-    def __init__(self, max_samples: int):
-        self._buf = np.zeros(0, dtype=np.int16)
-        self._max = max_samples
+    def __init__(self, rate: int = 24000, delay_s: float = 0.0, max_s: float = 180.0, clock=time.monotonic):
+        self.rate = rate
+        self.delay_s = delay_s
+        self._max_s = max_s
+        self._clock = clock
+        self._segs: "collections.deque" = collections.deque()   # (heard at, int16 samples), in time order
+        self._next = 0.0
 
-    def put(self, samples: np.ndarray) -> None:
-        self._buf = np.concatenate([self._buf, samples.astype(np.int16)])
-        if len(self._buf) > self._max:  # drop oldest, bound latency/memory
-            self._buf = self._buf[-self._max:]
+    def put(self, samples, start_at: Optional[float] = None) -> None:
+        samples = np.asarray(samples, dtype=np.int16)
+        if not len(samples):
+            return
+        if start_at is None:
+            at = max(self._clock() + self.delay_s, self._next)
+        else:
+            at = start_at + self.delay_s
+        if self._segs:                              # keep time order even if the delay was lowered
+            at = max(at, self._segs[-1][0])
+        self._segs.append((at, samples))
+        self._next = max(self._next, at + len(samples) / self.rate)
+        while self._segs and self._next - self._segs[0][0] > self._max_s:
+            self._segs.popleft()
 
-    def take(self, n: int) -> np.ndarray:
-        """Pop n samples of far reference (zero-padded if underrun)."""
-        if len(self._buf) >= n:
-            out, self._buf = self._buf[:n], self._buf[n:]
+    def take(self, n: int, end_t: Optional[float] = None, rate: Optional[int] = None) -> np.ndarray:
+        """The reference for `n` mic samples at `rate` (default: ours) that ended at `end_t`."""
+        rate = rate or self.rate
+        m = max(1, int(round(n * self.rate / rate)))
+        end_t = self._clock() if end_t is None else end_t
+        t0 = end_t - m / self.rate
+        out = np.zeros(m, dtype=np.int16)
+        for at, seg in self._segs:
+            if at >= end_t:
+                break
+            if at + len(seg) / self.rate <= t0:
+                continue
+            a = int(round((at - t0) * self.rate))
+            lo, hi = max(0, -a), min(len(seg), m - a)
+            if hi > lo:
+                out[a + lo:a + hi] = seg[lo:hi]
+        while self._segs and self._segs[0][0] + len(self._segs[0][1]) / self.rate <= end_t:
+            self._segs.popleft()
+        if rate == self.rate:
             return out
-        out = np.concatenate([self._buf, np.zeros(n - len(self._buf), dtype=np.int16)])
-        self._buf = np.zeros(0, dtype=np.int16)
-        return out
+        y = _resample_int16(out, self.rate, rate)[:n]
+        return np.concatenate([y, np.zeros(n - len(y), dtype=np.int16)]) if len(y) < n else y
 
     def clear(self) -> None:
-        self._buf = np.zeros(0, dtype=np.int16)
+        self._segs.clear()
+        self._next = 0.0
+
+
+class _EchoDelay:
+    """Learns how long Scout's voice takes to come back into the rover mic.
+
+    Speaker chunks are stamped with when the browser starts playing them and mic chunks with when
+    they ended, on the same browser clock; Scout's voice reaches the mic one rover round trip
+    later. At most every `every_s` this correlates the loudness envelopes of what was played and
+    what the mic heard (before echo cancellation) over the last `window_s`, and when the match is
+    clear (correlation >= `min_corr`) moves the estimate to the best lag.
+    """
+
+    def __init__(self, initial_s: float, bin_s: float = 0.02, max_s: float = 1.2, window_s: float = 8.0,
+                 every_s: float = 2.0, min_corr: float = 0.5):
+        self.delay_s = initial_s
+        self.corr = 0.0
+        self.learned = False
+        self._bin = bin_s
+        self._max_bins = int(round(max_s / bin_s))
+        self._window_bins = int(round(window_s / bin_s))
+        self._every, self._min_corr = every_s, min_corr
+        self._ref: dict = {}
+        self._mic: dict = {}
+        self._last: Optional[float] = None
+
+    def _add(self, store: dict, samples, start_t: float, rate: int) -> None:
+        x = np.asarray(samples, dtype=np.float32)
+        if not len(x):
+            return
+        idx = np.floor((start_t + np.arange(len(x)) / rate) / self._bin).astype(np.int64)
+        b0 = int(idx[0])
+        for i, v in enumerate(np.bincount(idx - b0, weights=x * x)):
+            store[b0 + i] = store.get(b0 + i, 0.0) + float(v)
+
+    def add_ref(self, samples, start_t: float, rate: int) -> None:
+        self._add(self._ref, samples, start_t, rate)
+
+    def add_mic(self, samples, end_t: float, rate: int) -> None:
+        self._add(self._mic, samples, end_t - len(samples) / rate, rate)
+
+    def update(self) -> Optional[float]:
+        """Re-estimate (at most every `every_s`); the new delay when it moved, else None."""
+        if not self._mic:
+            return None
+        last = max(self._mic)
+        now = last * self._bin
+        if self._last is not None and now - self._last < self._every:
+            return None
+        self._last = now
+        lo = last - self._window_bins
+        for store in (self._ref, self._mic):
+            for b in [b for b in store if b < lo - self._max_bins]:
+                del store[b]
+        mic = np.sqrt(np.array([self._mic.get(b, 0.0) for b in range(lo, last + 1)]))
+        ref = np.sqrt(np.array([self._ref.get(b, 0.0) for b in range(lo - self._max_bins, last + 1)]))
+        n = len(mic)
+        if mic.std() == 0 or np.count_nonzero(ref[self._max_bins:]) < n // 5:   # Scout barely spoke
+            return None
+        best, best_c = None, -1.0
+        for lag in range(self._max_bins + 1):
+            r = ref[self._max_bins - lag:self._max_bins - lag + n]
+            if r.std() == 0:
+                continue
+            c = float(np.corrcoef(r, mic)[0, 1])
+            if c > best_c:
+                best, best_c = lag, c
+        if best is None or best_c < self._min_corr:
+            return None
+        d = best * self._bin
+        new = d if not self.learned else 0.5 * (self.delay_s + d)
+        moved = not self.learned or abs(new - self.delay_s) > 0.01
+        self.delay_s, self.corr, self.learned = new, best_c, True
+        return new if moved else None
 
 
 def _resample_int16(x: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
@@ -270,31 +395,39 @@ def _resample_int16(x: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
 class _SpeakGate:
     """Mic gate with barge-in, so Scout neither hears itself nor ignores its owner.
 
-    While Scout's voice is coming out of the rover speaker (its own audio stream, or rover_speak
-    TTS that another process announced in .memory/speaker_busy.json), the mic picks it up. A hard
-    mute stops the self-hearing but also makes Scout impossible to interrupt. Instead this gate
-    learns how loud Scout's echo is in the (echo-cancelled) mic and passes audio through only
-    when the mic is clearly louder than that for `hold_s`: the owner talking over Scout. Then it
-    reports a barge-in once, and the caller stops playback and forwards a short pre-roll so the
-    model hears the start of the words.
+    While Scout's voice comes out of the rover speaker the mic picks it up, even after echo
+    cancellation. A hard mute stops the self-hearing but makes Scout impossible to interrupt.
+    Instead the gate predicts how loud Scout's echo should be in the mic right now: the speaker
+    reference level (its peak over the last `ref_win_s`) times a learned coupling, the median of
+    mic/reference while only Scout talks, so the owner's quieter words never ratchet it up. Audio
+    goes through only when the mic is `ratio` times louder than that, and above `min_rms` and the
+    room's noise, for `hold_s`: the owner talking over Scout. Without a reference (rover_speak TTS
+    from another process, announced in .memory/speaker_busy.json), it compares against this
+    window's recent echo level instead. Levels are measured before automatic gain control (the
+    caller divides the AGC gain back out), so AGC cannot squash the difference.
 
     admit() returns "open" (not speaking: pass), "echo" (Scout's own voice: send silence)
     or "barge" (owner talks over Scout: pass, stop playback).
     """
 
-    def __init__(self, tail_s: float, barge: bool = True, ratio: float = 2.0, min_rms: float = 300.0,
-                 hold_s: float = 0.25, warm_s: float = 0.6, external: bool = True,
+    def __init__(self, tail_s: float, barge: bool = True, ratio: float = 2.0, min_rms: float = 150.0,
+                 hold_s: float = 0.25, warm_s: float = 0.6, ref_win_s: float = 0.8, external: bool = True,
                  clock=time.monotonic, wall=time.time, busy_until=None):
         self._tail, self.barge = tail_s, barge
         self._ratio, self._min_rms, self._hold, self._warm = ratio, min_rms, hold_s, warm_s
+        self.ref_win_s = ref_win_s       # narrowed once the echo delay is learned
         self._external = external
         self._clock, self._wall = clock, wall
         self._busy_until = busy_until
-        self._play_until = 0.0           # when the audio sent so far has played out
+        self._play_until = 0.0           # when the audio sent so far has played out (and echoed back)
         self._start = 0.0                # start of the current speaking window
         self._in_window = False
-        self._echo: Optional[float] = None   # Scout's echo level in the mic (RMS), persists
-        self._warm_peak = 0.0
+        self._ref_hist: "collections.deque" = collections.deque()      # (t, reference rms)
+        self._env: Optional[float] = None                               # reference peak, this chunk
+        self._coupling: "collections.deque" = collections.deque(maxlen=80)   # mic/ref, Scout alone
+        self._echo_hist: "collections.deque" = collections.deque(maxlen=24)  # echo levels, this window
+        self._noise_hist: "collections.deque" = collections.deque(maxlen=120)
+        self._noise = 0.0
         self._loud = 0.0
         self._peak = 0.0
         self.barged = False
@@ -311,15 +444,23 @@ class _SpeakGate:
     def drop_output(self, on: bool) -> None:
         self._drop_until = self._clock() + self._drop_s if on else 0.0
 
-    # model audio pushed to the speaker
     def mark_speaking(self, chunk_seconds: float) -> None:
+        """Model audio was pushed to the speaker and plays right after what is queued."""
         now = self._clock()
         self._play_until = max(self._play_until, now) + chunk_seconds
+
+    def mark_queued(self, seconds_ahead: float) -> None:
+        """The speaker reported how long until everything pushed so far has been heard."""
+        self._play_until = max(self._play_until, self._clock() + seconds_ahead)
 
     def reset(self) -> None:
         """The model was interrupted: playback is over."""
         self._play_until = 0.0
         self._loud = 0.0
+        self._ref_hist.clear()
+
+    def coupling(self) -> Optional[float]:
+        return float(np.median(self._coupling)) if len(self._coupling) >= 5 else None
 
     def _external_busy(self) -> bool:
         if not self._external:
@@ -335,60 +476,152 @@ class _SpeakGate:
         on = now < self._play_until + self._tail or self._external_busy()
         if on and not self._in_window:                 # a new speaking window starts
             self._in_window, self._start = True, now
-            self.barged, self._loud, self._warm_peak, self._peak = False, 0.0, 0.0, 0.0
+            self.barged, self._loud, self._peak = False, 0.0, 0.0
+            self._echo_hist.clear()
         elif not on and self._in_window:
             self._in_window = False
-            print(f"🔇 spoke {now - self._start:.1f}s: echo≈{self._echo or 0:.0f} rms, "
-                  f"mic peak {self._peak:.0f}, barge-in={'yes' if self.barged else 'no'}", flush=True)
+            c = self.coupling()
+            print(f"🔇 spoke {now - self._start:.1f}s: mic peak {self._peak:.0f} rms (before AGC), "
+                  f"echo coupling {'%.2f' % c if c is not None else 'learning'}, noise {self._noise:.0f}, "
+                  f"barge-in={'yes' if self.barged else 'no'}", flush=True)
         return on
 
-    def admit(self, rms: float, seconds: float) -> str:
+    def _expected(self, now: float, ref_rms: Optional[float]) -> Optional[float]:
+        """How loud Scout's echo should be in the mic now; None while still learning it."""
+        self._env = None
+        own = now < self._play_until + self._tail       # our own stream (not another process's TTS)
+        if ref_rms is not None and own:
+            self._ref_hist.append((now, ref_rms))
+            while self._ref_hist and now - self._ref_hist[0][0] > self.ref_win_s:
+                self._ref_hist.popleft()
+            self._env = max(r for _, r in self._ref_hist)
+            c = self.coupling()
+            if c is not None:
+                return c * self._env
+        if now - self._start < self._warm or not self._echo_hist:
+            return None
+        return float(np.percentile(self._echo_hist, 80))
+
+    def _learn(self, rms: float) -> None:
+        self._echo_hist.append(rms)
+        if self._env is not None and self._env >= 200.0:
+            self._coupling.append(rms / self._env)
+
+    def admit(self, rms: float, seconds: float, ref_rms: Optional[float] = None) -> str:
         if not self.speaking():
             self._loud = 0.0
+            self._noise_hist.append(rms)
+            if len(self._noise_hist) >= 10:
+                self._noise = float(np.percentile(self._noise_hist, 20))
             return "open"
         self._peak = max(self._peak, rms)
         if self.barged:
             return "open"
         if not self.barge:
             return "echo"
-        if self._clock() - self._start < self._warm:   # learn the echo before judging
-            self._warm_peak = max(self._warm_peak, rms)
+        expected = self._expected(self._clock(), ref_rms)
+        if expected is None:                           # learn the echo before judging
+            self._learn(rms)
             return "echo"
-        if self._warm_peak:
-            self._echo = max(self._echo or 0.0, self._warm_peak)
-            self._warm_peak = 0.0
-        thr = max(self._min_rms, self._ratio * (self._echo or self._min_rms))
+        thr = max(self._min_rms, 3.0 * self._noise, self._ratio * expected)
         if rms > thr:
             self._loud += seconds
-            if self._loud >= self._hold:
+            if self._loud >= self._hold - 1e-9:
                 self.barged, self.drop_output, self._loud = True, True, 0.0
-                print(f"🗣️ barge-in: mic {rms:.0f} rms > {thr:.0f} (echo {self._echo or 0:.0f})", flush=True)
+                print(f"🗣️ barge-in: mic {rms:.0f} rms > {thr:.0f} (expected echo {expected:.0f})", flush=True)
                 return "barge"
             return "echo"
         self._loud = max(0.0, self._loud - seconds)
-        decay = 0.5 ** (seconds / 1.5)                 # echo estimate: peak tracker, 1.5 s half-life
-        self._echo = rms if self._echo is None else max(rms, self._echo * decay)
+        self._learn(rms)
         return "echo"
 
     def gain_for_now(self) -> float:                   # kept for callers of the old API
         return 0.0 if self.speaking() else 1.0
 
 
-class _RoverAudioInput:
-    """InputStream: rover-mic PCM16 → pywebrtc AEC/NS/AGC → model.
+class _Speaker:
+    """The rover speaker as both audio streams see it: pushes Scout's audio, keeps the echo
+    reference, the delay learner and the gate in step, and cuts Scout off when interrupted."""
 
-    Pulls the rover's microphone (over the SDK), runs each chunk through the
-    WebRTC AudioProcessor (echo cancellation referenced against what we sent
-    to the rover speaker, plus noise suppression + AGC), then feeds the
-    CLEANED audio to the realtime model so it no longer hears itself.
+    def __init__(self, sdk_url, ref: _RefBuffer, gate: _SpeakGate, delay: Optional[_EchoDelay] = None):
+        self._sdk, self._ref, self._gate, self._delay = sdk_url, ref, gate, delay
+        self.rate = 24000
+        self.model = None
+        self.response_id: Optional[str] = None
+        self.sent_s = 0.0               # audio pushed for the current reply
+        self._cut: Optional[str] = None
+
+    def set_rate(self, rate: int) -> None:
+        self.rate = self._ref.rate = rate
+
+    def new_reply(self, response_id: Optional[str]) -> None:
+        self.response_id, self.sent_s = response_id, 0.0
+        self._gate.drop_output = False
+
+    async def push(self, b64: str) -> None:
+        pcm = np.frombuffer(base64.b64decode(b64), dtype=np.int16)
+        secs = len(pcm) / float(self.rate)
+        r = await asyncio.to_thread(requests.post, f"{self._sdk}/rover-speaker/push",
+                                    json={"audio": b64}, timeout=30)
+        info = _json(r)
+        start_s, queued = info.get("start_s"), info.get("queued_s")
+        self.sent_s += secs
+        if isinstance(start_s, (int, float)) and isinstance(queued, (int, float)):
+            self._ref.put(pcm, start_at=float(start_s))       # browser clock, like the mic chunks
+            if self._delay is not None:
+                self._delay.add_ref(pcm, float(start_s), self.rate)
+            self._gate.mark_queued(float(queued) + self._ref.delay_s)
+        else:                                                 # an SDK without playback times
+            self._ref.put(pcm)
+            self._gate.mark_speaking(secs)
+
+    async def interrupt(self, by: str) -> None:
+        """Stop Scout now. by="owner": the gate heard the owner talk over Scout; by="server":
+        the model's own turn detection did (it has already cancelled the reply)."""
+        rid = self.response_id
+        first = rid is None or self._cut != rid
+        self._cut = rid
+        self._ref.clear()
+        self._gate.reset()
+        self._gate.drop_output = True                         # until the next reply starts
+        dropped = None
+        try:
+            r = await asyncio.to_thread(requests.post, f"{self._sdk}/rover-speaker/clear", timeout=10)
+            dropped = _json(r).get("dropped_s")
+        except Exception:
+            pass
+        if not first or self.model is None:
+            return
+        if by == "owner":                                     # the reply may still be generating
+            await _voice_patch.cancel_response(self.model)
+        note = ""
+        if isinstance(dropped, (int, float)):
+            played = max(0.0, self.sent_s - float(dropped))
+            note = f": heard {played:.1f}s of {self.sent_s:.1f}s"
+            if dropped > 0.05:                                # the model should know where it was cut off
+                await _voice_patch.truncate_reply(self.model, rid, int(played * 1000))
+        who = "owner talked over Scout" if by == "owner" else "the model heard the owner"
+        print(f"✋ {who}{note}", flush=True)
+
+
+class _RoverAudioInput:
+    """InputStream: rover-mic PCM16 → pywebrtc AEC/NS/AGC → speak gate → model.
+
+    Pulls the rover's microphone (over the SDK), runs each chunk through the WebRTC
+    AudioProcessor (echo cancellation against what Scout is playing, plus noise suppression and
+    AGC), and sends the cleaned audio to the realtime model, or silence while it is only Scout's
+    own echo.
     """
 
-    def __init__(self, sdk_url, ap, ref, aec_rate, gate, poll_interval: float = 0.1):
+    def __init__(self, sdk_url, ap, ref, aec_rate, gate, poll_interval: float = 0.1,
+                 speaker: Optional[_Speaker] = None, delay: Optional[_EchoDelay] = None):
         self._sdk = sdk_url
         self._ap = ap
         self._ref = ref
         self._aec_rate = aec_rate  # rate the AudioProcessor runs at (e.g. 48000)
         self._gate = gate
+        self._speaker = speaker
+        self._delay = delay
         self._poll = poll_interval
         self._queue: "asyncio.Queue[bytes]" = asyncio.Queue()
         self._preroll: "collections.deque[bytes]" = collections.deque()
@@ -413,6 +646,8 @@ class _RoverAudioInput:
         self._rate = _audio_cfg(agent.model, "input")["sample_rate"]
         self._channels = _audio_cfg(agent.model, "input")["channels"]
         self._format = _audio_cfg(agent.model, "input")["format"]
+        if self._speaker is not None:
+            self._speaker.model = agent.model
         await asyncio.to_thread(
             requests.post, f"{self._sdk}/rover-mic/start",
             json={"rate": self._rate}, timeout=30,
@@ -422,14 +657,17 @@ class _RoverAudioInput:
         self._running = True
         self._task = asyncio.create_task(self._poll_loop())
         print(f"🎤 rover mic → AEC@{self._aec_rate}Hz → model @ {self._rate}Hz "
-              f"(barge-in {'on' if self._gate.barge else 'off'})")
+              f"(barge-in {'on' if self._gate.barge else 'off'}, echo delay {self._ref.delay_s * 1000:.0f} ms)")
 
-    def _process(self, raw: bytes) -> bytes:
-        """Run one mic chunk through AEC/NS/AGC, return cleaned PCM16 bytes."""
+    def _process(self, raw: bytes, end_t: Optional[float] = None) -> bytes:
+        """Run one mic chunk (ending at `end_t` on the browser clock) through AEC/NS/AGC and
+        the gate; return the PCM16 bytes for the model."""
         near = np.frombuffer(raw, dtype=np.int16)
         if len(near) == 0:
             return raw
-        far = self._ref.take(len(near))               # far @ model rate
+        far = self._ref.take(len(near), end_t, rate=self._rate)
+        if self._delay is not None and end_t is not None:
+            self._delay.add_mic(near, end_t, self._rate)
         near_a = _resample_int16(near, self._rate, self._aec_rate)
         far_a = _resample_int16(far, self._rate, self._aec_rate)
         if len(far_a) < len(near_a):                   # length parity for AEC
@@ -437,11 +675,12 @@ class _RoverAudioInput:
         else:
             far_a = far_a[:len(near_a)]
         clean_a = self._ap.process(near_a, far_a)
-        clean = _resample_int16(clean_a, self._aec_rate, self._rate)
+        clean = _resample_int16(np.asarray(clean_a, dtype=np.int16), self._aec_rate, self._rate)
         if self._hub:
             self._share.append(clean.tobytes())
-        rms = float(np.sqrt(np.mean(clean.astype(np.float32) ** 2))) if len(clean) else 0.0
-        verdict = self._gate.admit(rms, len(clean) / float(self._rate))
+        gain = 10.0 ** (float(getattr(self._ap, "gain_db", 0.0) or 0.0) / 20.0)
+        level = _rms(clean) / max(gain, 1e-6)          # before AGC, so echo and voice stay apart
+        verdict = self._gate.admit(level, len(clean) / float(self._rate), _rms(far))
         if verdict == "echo":                          # Scout's own voice: keep for pre-roll, send silence
             self._preroll.append(clean.tobytes())
             while sum(len(c) for c in self._preroll) > self._preroll_bytes:
@@ -467,22 +706,44 @@ class _RoverAudioInput:
                     if self._share and now - self._share_t >= 0.25:
                         pcm, self._share, self._share_t = b"".join(self._share), [], now
                         asyncio.create_task(asyncio.to_thread(self._publish_mic, pcm))
-                    if self._barge_pending:            # cut Scout off at once; the model cancels
-                        self._barge_pending = False    # its reply when it hears the owner
-                        self._ref.clear()
-                        self._gate.reset()
-                        await asyncio.to_thread(
-                            requests.post, f"{self._sdk}/rover-speaker/clear", timeout=10)
+                    if self._barge_pending:            # cut Scout off at once
+                        self._barge_pending = False
+                        await self._interrupt()
+                    self._learn_delay()
             except Exception:
                 pass
             await asyncio.sleep(self._poll)
+
+    async def _interrupt(self) -> None:
+        if self._speaker is not None:
+            await self._speaker.interrupt("owner")
+            return
+        self._ref.clear()
+        self._gate.reset()
+        await asyncio.to_thread(requests.post, f"{self._sdk}/rover-speaker/clear", timeout=10)
+
+    def _learn_delay(self) -> None:
+        if self._delay is None:
+            return
+        d = self._delay.update()
+        if d is None:
+            return
+        # Place the reference a little early: the canceller copes with a reference up to ~300 ms
+        # ahead of the echo, but not with one that arrives after it.
+        self._ref.delay_s = max(0.0, d - 0.08)
+        self._gate.ref_win_s = 0.3
+        print(f"🔁 Scout's voice comes back into the mic {d * 1000:.0f} ms after playback "
+              f"(match {self._delay.corr:.2f})", flush=True)
 
     def _ingest(self, reply: dict, now: float) -> bool:
         """Run one /rover-mic reply through AEC into the queue. True when the capture should be
         claimed again: it came back at another rate, or gave no real sound (only exact zeros or
         nothing) for _restart_s. A quiet room is never exact zeros."""
         rate = int(reply.get("rate") or self._rate)
-        for b64 in reply.get("chunks", []) or []:
+        chunks = reply.get("chunks", []) or []
+        ts = reply.get("ts") or []
+        stamped = len(ts) == len(chunks)
+        for i, b64 in enumerate(chunks):
             raw = base64.b64decode(b64)
             if rate != self._rate:                     # someone else restarted it: still usable
                 raw = _resample_int16(np.frombuffer(raw, dtype=np.int16), rate, self._rate).tobytes()
@@ -491,7 +752,7 @@ class _RoverAudioInput:
                 if self._mic_dead:
                     self._mic_dead = False
                     print("🎤 rover mic is back", flush=True)
-            self._queue.put_nowait(self._process(raw))
+            self._queue.put_nowait(self._process(raw, float(ts[i]) if stamped else None))
         stale = rate != self._rate or now - self._heard_t > self._restart_s
         return stale and now - self._claim_t > self._restart_s
 
@@ -533,21 +794,23 @@ class _RoverAudioInput:
 
 
 class _RoverAudioOutput:
-    """OutputStream: model PCM16 → rover speaker, also feeds AEC reference + speak gate."""
+    """OutputStream: model PCM16 → rover speaker (through _Speaker, which also feeds the echo
+    reference and the speak gate)."""
 
-    def __init__(self, sdk_url, ref, gate):
+    def __init__(self, sdk_url, ref, gate, speaker: Optional[_Speaker] = None):
         self._sdk = sdk_url
-        self._ref = ref
         self._gate = gate
-        self._rate = 24000
+        self._speaker = speaker or _Speaker(sdk_url, ref, gate)
 
     async def start(self, agent) -> None:
-        self._rate = _audio_cfg(agent.model, "output")["sample_rate"]
+        rate = _audio_cfg(agent.model, "output")["sample_rate"]
+        self._speaker.set_rate(rate)
+        self._speaker.model = agent.model
         await asyncio.to_thread(
             requests.post, f"{self._sdk}/rover-speaker/start",
-            json={"rate": self._rate}, timeout=30,
+            json={"rate": rate}, timeout=30,
         )
-        print(f"🔊 model → rover speaker @ {self._rate}Hz (echo-referenced)")
+        print(f"🔊 model → rover speaker @ {rate}Hz (echo-referenced)")
 
     async def stop(self) -> None:
         try:
@@ -560,31 +823,14 @@ class _RoverAudioOutput:
     async def __call__(self, event) -> None:
         kind = bidi.event_type(event)
         if kind == bidi.EVENTS.RESPONSE_START:       # a new reply: play it even after a barge-in
-            self._gate.drop_output = False
+            self._speaker.new_reply(event.get("response_id") if isinstance(event, dict) else None)
             return
-        if kind == bidi.EVENTS.AUDIO_DELTA:          # was BidiAudioStreamEvent; "audio" = base64 PCM16
+        if kind == bidi.EVENTS.AUDIO_DELTA:          # "audio" = base64 PCM16
             if self._gate.drop_output:               # rest of a reply the owner talked over
                 return
-            pcm = np.frombuffer(base64.b64decode(event["audio"]), dtype=np.int16)
-            # close the mic gate for the duration of this chunk (+tail)
-            self._gate.mark_speaking(len(pcm) / float(self._rate))
-            # 1) push to the rover speaker
-            await asyncio.to_thread(
-                requests.post, f"{self._sdk}/rover-speaker/push",
-                json={"audio": event["audio"]}, timeout=30,
-            )
-            # 2) feed the SAME audio as the AEC far-end reference (noise/residual)
-            self._ref.put(pcm)
-        elif kind == bidi.EVENTS.BARGE_IN:           # was BidiInterruptionEvent
-            self._ref.clear()
-            self._gate.reset()
-            self._gate.drop_output = True            # until the next reply starts
-            try:
-                await asyncio.to_thread(
-                    requests.post, f"{self._sdk}/rover-speaker/clear", timeout=10
-                )
-            except Exception:
-                pass
+            await self._speaker.push(event["audio"])
+        elif kind == bidi.EVENTS.BARGE_IN:           # the model's turn detection heard the owner
+            await self._speaker.interrupt("server")
 
 
 
@@ -733,16 +979,20 @@ class RoverAudioIO:
         self._sdk = sdk_url
         # OpenAI Realtime uses 24kHz; pywebrtc supports 16/32/48k → run at 48k.
         self._aec_rate = int(os.getenv("ROVER_AEC_RATE", "48000"))
-        delay_ms = int(os.getenv("ROVER_AEC_DELAY_MS", "150"))  # rover round-trip hint
-        self._ref = _RefBuffer(max_samples=self._aec_rate * 3)  # ~3s cap
-        # Half-duplex gate tail: how long after the model stops sending audio
-        # we keep the mic muted (covers WebRTC + speaker playout latency).
-        gate_tail = float(os.getenv("ROVER_GATE_TAIL_S", "0.6"))
+        # Starting guess for the rover round trip (browser playback → rover mic), learned from
+        # the audio once Scout has spoken a few seconds. Low on purpose: a reference that comes
+        # early still cancels, one that comes late does not.
+        delay_s = float(os.getenv("ROVER_AEC_DELAY_MS", "200")) / 1000.0
+        self._delay = _EchoDelay(initial_s=delay_s)
+        self._ref = _RefBuffer(delay_s=delay_s)
+        # Gate tail: how long after Scout's audio has come back through the mic we still treat
+        # the mic as echo (room reverb, jitter).
+        gate_tail = float(os.getenv("ROVER_GATE_TAIL_S", "0.4"))
         self._gate = _SpeakGate(
             tail_s=gate_tail,
             barge=os.getenv("VOICE_BARGE_IN", "1").lower() not in ("0", "off", "false", "no"),
             ratio=float(os.getenv("VOICE_BARGE_RATIO", "2.0")),
-            min_rms=float(os.getenv("VOICE_BARGE_MIN_RMS", "300")),
+            min_rms=float(os.getenv("VOICE_BARGE_MIN_RMS", "150")),
             hold_s=float(os.getenv("VOICE_BARGE_HOLD_S", "0.25")),
             warm_s=float(os.getenv("VOICE_BARGE_WARM_S", "0.6")),
         )
@@ -751,14 +1001,16 @@ class RoverAudioIO:
             echo_cancellation=True,
             noise_suppression=True,
             auto_gain_control=True,
-            stream_delay_ms=delay_ms,
+            stream_delay_ms=0,           # the reference is already aligned to the mic
         )
+        self._speaker = _Speaker(self._sdk, self._ref, self._gate, self._delay)
 
     def input(self):
-        return _RoverAudioInput(self._sdk, self._ap, self._ref, self._aec_rate, self._gate)
+        return _RoverAudioInput(self._sdk, self._ap, self._ref, self._aec_rate, self._gate,
+                                speaker=self._speaker, delay=self._delay)
 
     def output(self):
-        return _RoverAudioOutput(self._sdk, self._ref, self._gate)
+        return _RoverAudioOutput(self._sdk, self._ref, self._gate, speaker=self._speaker)
 
 
 def build_voice_agent(

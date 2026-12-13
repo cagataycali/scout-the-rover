@@ -1,37 +1,39 @@
 """
-🩹 Local patch for strands OpenAIRealtimeModel (strands-agents >= 1.57.1).
+🩹 Local patches for strands' OpenAIRealtimeModel (written against strands-agents 1.59).
 
-Why: rover_see / rover_screenshot return inline IMAGE content blocks inside
-their *tool result*. OpenAI's Realtime API rejects image blocks in a
-`function_call_output` (only text/json allowed), and 1.57.1's
-`_send_tool_result` raises ValueError on them — the session dies the first
-time Scout looks at something.
+Import this module BEFORE building the voice agent (voice_agent.py does, at module level).
+Each patch checks the private method it wraps and, if a strands release lacks it, logs and
+leaves the method alone instead of crashing.
 
-This patch overrides `_send_tool_result` to:
-  1. Send the text/json parts of the tool result as `function_call_output`.
-  2. Re-inject any image blocks as separate `input_image` conversation items
-     (the same `data:` URL wire format `_send_image_content` uses).
-  3. Hand the continuation to the model's own coalescing `_request_response()`
-     (1.57.1 tracks active responses natively in `_SessionState`; the 1.56-era
-     "conversation_already_has_active_response" guard this file used to carry
-     is gone — it would fight the native state machine).
+1. Images in tool results. rover_see / rover_screenshot (and rover_move with wait=True) return
+   inline images. The Realtime API accepts only text/json in a `function_call_output`, and
+   strands raises on anything else. The images go in first as silent user `input_image` items
+   (no response requested); then the text/json part goes through strands' own
+   `_send_input_item`, which does the pending-tool bookkeeping and asks for the reply only
+   when its gate allows (not while the owner is mid-sentence, not over another response).
 
-Plus two tool-call argument hardenings on `_convert_openai_event` (whose 1.57.1
-signature is `(self, openai_event, state=None)`; the wrapper passes everything
-through):
-  • trust the authoritative `arguments` string on
-    `response.function_call_arguments.done` over the delta buffer;
-  • repair malformed JSON in it with json_repair so the tool call still fires.
+2. Reconnects. strands restarts the session on a schedule (~45 min) and replays the
+   conversation; its replay raises on the same image blocks, which ended the voice session
+   about 45 minutes into any session where Scout had looked. Image blocks in replayed tool
+   results become a short text note.
 
-Import this module BEFORE building the voice agent:  `import _voice_patch`
-(voice_agent.py does, at module level). The model class comes from
-tools/_bidi_compat so this works on strands.bidi (main) and
-strands.experimental.bidi (1.57.1) alike; where a private this patch relies on
-is missing, it logs and leaves the method alone instead of crashing.
+3. Tool-call JSON. strands parses tool arguments from `response.output_item.done` with a bare
+   json.loads; one malformed call raised inside receive() and ended the session. The
+   arguments are repaired (json_repair) or, failing that, replaced with {} so the tool runs
+   and returns an error the model can read.
+
+4. Barge-in helpers for the rover audio streams. The model writes a reply much faster than it
+   is spoken, so by the time the owner talks over Scout the reply is usually complete on the
+   server, and the server's own turn detection has nothing left to cancel; only the client can
+   stop the audio. `cancel_response(model)` stops a reply that is still being written, and
+   `truncate_reply(model, response_id, ms)` cuts the reply in the conversation down to what the
+   owner actually heard, so Scout does not believe it said the rest (over a WebSocket the client
+   has to do this; the server cannot know what was played).
 """
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import logging
 
@@ -50,7 +52,7 @@ def _has(*names: str) -> bool:
 
 
 def _split_tool_result(tool_result) -> tuple[str, list, list]:
-    """(tool_use_id, text/json blocks, image blocks) for a ToolResultBlock (1.57) or a dict (older)."""
+    """(tool_use_id, text/json blocks, image blocks) for a ToolResultBlock or a dict."""
     if isinstance(tool_result, dict):
         tool_use_id = tool_result.get("toolUseId")
         content = tool_result.get("content", []) or []
@@ -70,108 +72,132 @@ def _split_tool_result(tool_result) -> tuple[str, list, list]:
 
 
 def _image_item(block: dict) -> dict:
-    """The conversation.item.create payload for one image block (OpenAI input_image wire format)."""
+    """The conversation item for one image block (OpenAI input_image wire format)."""
     img = block["image"]
     fmt = img.get("format", "jpeg")
     raw = img["source"]["bytes"]
-    data_url = f"data:image/{fmt};base64," + base64.b64encode(raw).decode("utf-8")
-    return {
-        "type": "message",
-        "role": "user",
-        "content": [{"type": "input_image", "image_url": data_url}],
-    }
+    part = {"type": "input_image", "image_url": f"data:image/{fmt};base64," + base64.b64encode(raw).decode("ascii")}
+    return {"type": "message", "role": "user", "content": [part]}
 
 
+# ── 1. images in tool results ─────────────────────────────────────────────
 async def _patched_send_tool_result(self, tool_result) -> None:
     tool_use_id, text_blocks, image_blocks = _split_tool_result(tool_result)
-
-    # 1) text/json → function_call_output (image-free, API-safe)
-    result_output = json.dumps(text_blocks) if text_blocks else "[image(s) returned]"
-    await self._send_event({
-        "type": "conversation.item.create",
-        "item": {"type": "function_call_output", "call_id": tool_use_id, "output": result_output},
-    })
-
-    # 2) images → separate user input_image items
-    for block in image_blocks:
+    for block in image_blocks:                     # silent: no response.create for these
         await self._send_event({"type": "conversation.item.create", "item": _image_item(block)})
-        logger.debug("injected rover image into realtime context (%d bytes)", len(block["image"]["source"]["bytes"]))
-
-    # 3) continuation: 1.57.1 bookkeeping (pending tool gone) + coalesced response.create
-    state = getattr(self, "_session_state", None)
-    pending = getattr(state, "pending_tools", None)
-    if pending is not None:
-        pending.discard(tool_use_id)
-    request = getattr(self, "_request_response", None)
-    if request is not None:
-        await request()
-    else:  # pragma: no cover - a strands without the coalescer
-        await self._send_event({"type": "response.create"})
+    output = json.dumps(text_blocks or [{"text": f"[{len(image_blocks)} image(s) returned above]"}])
+    await self._send_input_item({"type": "function_call_output", "call_id": tool_use_id, "output": output})
 
 
-if _has("_send_tool_result", "_send_event"):
+if _has("_send_tool_result", "_send_event", "_send_input_item"):
     _Model._send_tool_result = _patched_send_tool_result
 
 
-# Fix: "error parsing function arguments" (json.JSONDecodeError) on tool calls.
-#
-# The SDK accumulates tool-call `arguments` from streaming
-# `response.function_call_arguments.delta` events and json.loads() them on
-# `.done`. Under rapid/concurrent calls those deltas can arrive corrupted or
-# truncated → "Expecting value: line 1 column N". But OpenAI's `.done` event
-# ALREADY includes the complete, authoritative `arguments` string. We wrap
-# `_convert_openai_event` to trust that field instead of the delta buffer —
-# after repairing it when the model itself emitted broken JSON.
+# ── 2. reconnect replay without images ────────────────────────────────────
+def _strip_tool_images(messages):
+    out = copy.deepcopy(messages)
+    for msg in out or []:
+        for block in msg.get("content", []) or []:
+            tr = block.get("toolResult") if isinstance(block, dict) else None
+            if not tr:
+                continue
+            kept, dropped = [], 0
+            for b in tr.get("content", []) or []:
+                if "text" in b or "json" in b:
+                    kept.append(b)
+                else:
+                    dropped += 1
+            if dropped:
+                kept.append({"text": f"[{dropped} image(s) from before the reconnect omitted]"})
+                tr["content"] = kept
+    return out
+
+
+if _has("_add_conversation_history"):
+    _orig_history = _Model._add_conversation_history
+
+    async def _patched_add_conversation_history(self, messages, *args, **kwargs):
+        return await _orig_history(self, _strip_tool_images(messages), *args, **kwargs)
+
+    _Model._add_conversation_history = _patched_add_conversation_history
+
+
+# ── 3. tool-call JSON ─────────────────────────────────────────────────────
 try:
     from json_repair import repair_json as _repair_json
 except Exception:  # pragma: no cover
     _repair_json = None
 
 
-def _authoritative_arguments(openai_event: dict) -> None:
-    """Mutate a `.done` event so its arguments are the authoritative (and valid) JSON string."""
-    raw = openai_event.get("arguments")
-    if not isinstance(raw, str) or not raw:
-        return
+def _valid_arguments(raw, call_id=None) -> str:
+    """`raw` if it is valid JSON, else a repaired version, else '{}'."""
+    if not isinstance(raw, str) or not raw.strip():
+        return "{}"
     try:
-        json.loads(raw)  # already valid → leave as-is
-        return
+        json.loads(raw)
+        return raw
     except json.JSONDecodeError as e:
-        repaired = None
         if _repair_json is not None:
             try:
-                repaired = _repair_json(raw)
-                json.loads(repaired)  # validate repair
+                fixed = _repair_json(raw)
+                json.loads(fixed)
+                logger.warning("call_id=<%s> | repaired malformed tool-call JSON (%s)", call_id, e)
+                return fixed
             except Exception:
-                repaired = None
-        if repaired is not None:
-            logger.warning(
-                "call_id=<%s> | repaired malformed tool-call JSON (%s) — tool call PRESERVED",
-                openai_event.get("call_id"), e,
-            )
-            openai_event["arguments"] = repaired
-        else:
-            logger.error(
-                "call_id=<%s> | tool-call JSON unrepairable (%s); raw=%r",
-                openai_event.get("call_id"), e, raw[:300],
-            )
+                pass
+        logger.error("call_id=<%s> | unrepairable tool-call JSON (%s); calling with {} — raw=%r", call_id, e, raw[:300])
+        return "{}"
 
 
 if _has("_convert_openai_event"):
     _orig_convert = _Model._convert_openai_event
 
     def _patched_convert_openai_event(self, openai_event, *args, **kwargs):
-        if openai_event.get("type") == "response.function_call_arguments.done":
-            _authoritative_arguments(openai_event)
-            cid = openai_event.get("call_id")
-            full_args = openai_event.get("arguments")
-            if cid and full_args is not None:
-                buf = getattr(self, "_function_call_buffer", None)
-                if buf is not None:
-                    if cid not in buf:
-                        buf[cid] = {"call_id": cid, "name": "", "arguments": ""}
-                    # authoritative full args from the done event (not delta-accumulated)
-                    buf[cid]["arguments"] = full_args
+        kind = openai_event.get("type")
+        if kind == "response.output_item.done":
+            item = openai_event.get("item") or {}
+            if item.get("type") == "function_call":
+                item["arguments"] = _valid_arguments(item.get("arguments"), item.get("call_id"))
+        elif kind == "response.output_audio.delta":
+            _remember_audio_item(self, openai_event)
         return _orig_convert(self, openai_event, *args, **kwargs)
 
     _Model._convert_openai_event = _patched_convert_openai_event
+
+
+# ── 4. barge-in helpers ───────────────────────────────────────────────────
+def _remember_audio_item(model, openai_event: dict) -> None:
+    """Note which conversation item carries each reply's audio (for truncate_reply)."""
+    items = model.__dict__.setdefault("_scout_audio_items", {})
+    rid = openai_event.get("response_id")
+    if rid and rid not in items and openai_event.get("item_id"):
+        items[rid] = (openai_event["item_id"], int(openai_event.get("content_index") or 0))
+        while len(items) > 16:
+            items.pop(next(iter(items)))
+
+
+async def truncate_reply(model, response_id, audio_end_ms: int) -> bool:
+    """Cut reply `response_id` in the conversation down to its first `audio_end_ms` of audio."""
+    item = (getattr(model, "_scout_audio_items", None) or {}).get(response_id)
+    if not item or not hasattr(model, "_send_event"):
+        return False
+    try:
+        await model._send_event({"type": "conversation.item.truncate", "item_id": item[0],
+                                 "content_index": item[1], "audio_end_ms": max(0, int(audio_end_ms))})
+        return True
+    except Exception as e:
+        logger.warning("conversation.item.truncate failed: %s", e)
+        return False
+
+
+async def cancel_response(model) -> bool:
+    """Stop the reply Scout is giving, on the server, now. True if a cancel was sent."""
+    state = getattr(model, "_session_state", None)
+    if state is None or not getattr(state, "active_responses", None) or not hasattr(model, "_send_event"):
+        return False
+    try:
+        await model._send_event({"type": "response.cancel"})
+        return True
+    except Exception as e:
+        logger.warning("response.cancel failed: %s", e)
+        return False
